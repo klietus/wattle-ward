@@ -22,7 +22,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     WATTLE_HOST="0.0.0.0" \
     WATTLE_PORT="8000"
 
-RUN groupadd --gid 10001 wattle \
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 wattle \
     && useradd --uid 10001 --gid wattle --shell /bin/sh --create-home wattle \
     && mkdir -p /app /data \
     && chown -R wattle:wattle /app /data
