@@ -36,6 +36,7 @@ from wattle_ward_local.enrichment_providers import (
     DeterministicCVEResearchProvider,
     GraphContextEnrichmentProvider,
 )
+from wattle_ward_local.github_integration import GitHubIntegrationConfig, GitHubRepoInspector
 from wattle_ward_local.llm_agents import (
     LLMAgentConfig,
     LLMCVEResearchProvider,
@@ -69,6 +70,7 @@ from wattle_ward_local.telemetry import (
     StatsDMetricsProvider,
     StructuredTelemetryProvider,
 )
+from wattle_ward_local.traffic_replay import HTTPTrafficReplayConfig, HTTPTrafficReplayEngine
 
 
 class LocalAdapterProvider:
@@ -187,9 +189,29 @@ class LocalAdapterProvider:
         return DeterministicRemediationAgent()
 
     def build_replay_engine(self, config: dict[str, Any]) -> TrafficReplayEngine:
+        if str(config.get("replay_backend", "local")).lower() == "http":
+            replay_cfg = HTTPTrafficReplayConfig(
+                target_base_url=str(config.get("replay_target_url", "http://127.0.0.1:8080")),
+                corpus_dir=config.get("replay_corpus_dir"),
+                timeout_s=float(config.get("replay_timeout_s", 5.0)),
+            )
+            return HTTPTrafficReplayEngine(replay_cfg)
         return LocalTrafficReplayEngine()
 
     def build_repo_inspector(self, config: dict[str, Any]) -> RepoInspector:
+        if str(config.get("repo_inspector_backend", "local")).lower() == "github":
+            raw_repos = config.get("github_repos") or ()
+            if isinstance(raw_repos, str):
+                repos = tuple(r.strip() for r in raw_repos.split(",") if r.strip())
+            else:
+                repos = tuple(str(r).strip() for r in raw_repos if str(r).strip())
+            gh_cfg = GitHubIntegrationConfig(
+                api_url=str(config.get("github_api_url", "https://api.github.com")),
+                token=config.get("github_token"),
+                org=config.get("github_org"),
+                repos=repos,
+            )
+            return GitHubRepoInspector(gh_cfg)
         raw_roots = config.get("repo_roots") or []
         if isinstance(raw_roots, str):
             paths = [Path(p.strip()) for p in raw_roots.split(",") if p.strip()]

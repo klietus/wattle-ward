@@ -49,7 +49,18 @@ class WattleWardSettings(BaseSettings):
     enrichment_providers: str = "cve_research,code_reachability,graph_context"
     osv_endpoint: str = "https://api.osv.dev"
     osv_timeout_s: float = Field(default=5.0, ge=0.1, le=60.0)
+    repo_inspector_backend: Literal["local", "github"] = "local"
     repo_roots: str = ""
+    github_api_url: str = "https://api.github.com"
+    github_token: str | None = None
+    github_org: str | None = None
+    github_repos: str = ""
+
+    # Historical / shadow HTTP traffic replay engine (local simulator | http live corpus replay)
+    replay_backend: Literal["local", "http"] = "local"
+    replay_target_url: str = "http://127.0.0.1:8080"
+    replay_corpus_dir: str | None = None
+    replay_timeout_s: float = Field(default=5.0, ge=0.1, le=60.0)
 
     # Sandbox execution mode (subprocess | saas_staging | saas_docker)
     sandbox_mode: Literal["subprocess", "saas_staging", "saas_docker"] = "subprocess"
@@ -97,7 +108,16 @@ class WattleWardSettings(BaseSettings):
             "jev_timeout_ms": self.jev_timeout_ms,
             "osv_endpoint": self.osv_endpoint,
             "osv_timeout_s": self.osv_timeout_s,
+            "repo_inspector_backend": self.repo_inspector_backend,
             "repo_roots": self.repo_root_paths(),
+            "github_api_url": self.github_api_url,
+            "github_token": self.github_token,
+            "github_org": self.github_org,
+            "github_repos": self.github_repo_list(),
+            "replay_backend": self.replay_backend,
+            "replay_target_url": self.replay_target_url,
+            "replay_corpus_dir": self.replay_corpus_dir,
+            "replay_timeout_s": self.replay_timeout_s,
             "sandbox_mode": self.sandbox_mode,
             "staging_allowed_hosts": self.staging_allowed_host_list(),
             "staging_default_target_url": self.staging_default_target_url,
@@ -125,6 +145,9 @@ class WattleWardSettings(BaseSettings):
 
     def repo_root_paths(self) -> list[str]:
         return [p.strip() for p in self.repo_roots.split(",") if p.strip()]
+
+    def github_repo_list(self) -> list[str]:
+        return [r.strip() for r in self.github_repos.split(",") if r.strip()]
 
     def staging_allowed_host_list(self) -> list[str]:
         return [h.strip() for h in self.staging_allowed_hosts.split(",") if h.strip()]

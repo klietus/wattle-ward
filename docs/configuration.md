@@ -52,6 +52,14 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_OSV_ENDPOINT` | `https://api.osv.dev` | Base URL for `OSVLiveEnrichmentProvider` (`/v1/vulns/{id}` and `/v1/query`). |
 | `WATTLE_OSV_TIMEOUT_S` | `5.0` | HTTP timeout (seconds) for live OSV advisory lookups. |
 | `WATTLE_REPO_ROOTS` | *(unset)* | Comma-separated local repository paths scanned by `LocalFilesystemRepoInspector` / `code_reachability` (e.g., `/repos/payments,/repos/checkout`). |
+| `WATTLE_REPO_INSPECTOR_BACKEND` | `local` | Repository inspector backend: `local` (filesystem AST/manifests) or `github` (`GitHubRepoInspector` REST API without local clones). |
+| `WATTLE_GITHUB_API_URL` | `https://api.github.com` | GitHub REST API base URL (supports GitHub Enterprise Server). |
+| `WATTLE_GITHUB_TOKEN` | *(unset)* | GitHub PAT or GitHub App installation token for remote repo reachability & draft PR creation (`GitHubPRCreator`). |
+| `WATTLE_GITHUB_ORG` | *(unset)* | GitHub organization scanned by `GitHubRepoInspector` when `WATTLE_GITHUB_REPOS` is empty. |
+| `WATTLE_GITHUB_REPOS` | *(unset)* | Optional comma-separated explicit `owner/repo` list for `GitHubRepoInspector`. |
+| `WATTLE_REPLAY_BACKEND` | `local` | Historical traffic replay backend: `local` (deterministic simulator) or `http` (`HTTPTrafficReplayEngine` replaying anonymized NDJSON/JSON corpora). |
+| `WATTLE_REPLAY_TARGET_URL` | `http://127.0.0.1:8080` | Staging/shadow edge URL targeted by `HTTPTrafficReplayEngine`. |
+| `WATTLE_REPLAY_CORPUS_DIR` | *(unset)* | Directory containing `<corpus_id>.ndjson` or `<corpus_id>.json` anonymized request corpora. |
 | `WATTLE_SANDBOX_MODE` | `subprocess` | Local sandbox mode: `subprocess` (local temp dir), `saas_staging` (egress-allowlisted remote staging runner), or `saas_docker` (hardened read-only Docker probe container). |
 | `WATTLE_STAGING_ALLOWED_HOSTS` | *(unset)* | Comma-separated exact or wildcard staging hostnames allowed by `SaaSStagingSandboxRunner` (e.g., `*.staging.acme.io,preview.acme.io`). Cloud metadata IPs and prod hosts are blocked by default. |
 | `WATTLE_STAGING_DEFAULT_TARGET_URL` | *(unset)* | Optional fallback staging URL when `VulnerabilityNode.target_snapshot_id` is not a `target:https://...` URI. |

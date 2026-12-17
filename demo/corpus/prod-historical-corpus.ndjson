@@ -1,0 +1,4 @@
+{"method": "GET", "path": "/healthz", "expected_status": 200, "baseline_latency_ms": 1.0}
+{"method": "POST", "path": "/v2/webhooks", "headers": {"Content-Type": "application/json"}, "body": "{\"customer_id\": \"cust-101\", \"amount_cents\": 2500}", "expected_status": 200, "baseline_latency_ms": 1.5}
+{"method": "POST", "path": "/v2/webhooks", "headers": {"Content-Type": "application/json"}, "body": "{\"customer_id\": \"cust-202\", \"amount_cents\": 9900}", "expected_status": 200, "baseline_latency_ms": 1.5}
+{"method": "POST", "path": "/v2/webhooks", "headers": {"Content-Type": "application/json"}, "body": "{\"customer_id\": \"cust-303\", \"amount_cents\": 4200}", "expected_status": 200, "baseline_latency_ms": 1.5}

@@ -78,7 +78,7 @@ flowchart TB
     LOCAL["wattle-ward-local (SQLite, CAS, Ed25519, Jev, OSV, AST Reachability, SaaS Sandbox, LLM Agents, Telemetry)"]
     AWS["wattle-ward-aws (Neptune, DynamoDB, S3 Lock, EventBridge, Firecracker, KMS, WAFv2, CloudWatch)"]
     GCP["wattle-ward-gcp (Spanner, Firestore, GCS WORM, Pub/Sub, gVisor, Cloud KMS, Cloud Armor, Monitoring)"]
-    CONTRACTS["wattle-ward-contracts (13 Reusable Port Contract Suites)"]
+    CONTRACTS["wattle-ward-contracts (14 Reusable Port Contract Suites)"]
     RUNTIME["wattle-ward-runtime (FastAPI, FastMCP, CLI, ProviderRegistry via entry_points)"]
     CORE["wattle-ward-core (PURE PYTHON: pydantic + uuid6 ONLY)"]
 
@@ -109,6 +109,10 @@ docker run --rm wattle-ward:local demo
 docker compose up -d api
 curl -sf http://localhost:8000/healthz
 curl -sf http://localhost:8000/metrics
+
+# Live Interactive Showcase Stack (Wattle Ward + Staging Target + Prometheus)
+docker compose -f docker-compose.demo.yml up --build
+python3 demo/run_live_demo.py
 ```
 
 Running `uv run wattle-ward demo` executes the full deterministic lifecycle end-to-end (calibrated feed gate → CVE enrichment → Stage 1 synthesis & Stage 2 virgin cold-boot verification → replay FP check & shadow bundle → Ed25519 HITL enforcement → remediation → Naked Repro stopgap retirement → CI regression gate):
@@ -152,8 +156,8 @@ Running `uv run wattle-ward demo` executes the full deterministic lifecycle end-
 | Package | Role |
 |---|---|
 | `packages/wattle-ward-core` | Pure-Python domain (`pydantic` + `uuid6` only), 13 per-node schema files (`ApplicationNode` + per-app `EnvironmentNode`), canonical hashing, Mutation Matrix, 17 `Protocol` ports, calibrated feed gates, services, workflows, governance, and watchers |
-| `packages/wattle-ward-contracts` | 13 reusable `pytest` port contract test suites for all storage, bus, gate-state, decision-model, enrichment, repo-inspector, metrics, telemetry, sandbox, and security adapters |
-| `packages/wattle-ward-local` | Local/Docker adapters (SQLite WAL graph/ledger/gate-state, Local WORM CAS, memory bus, subprocess & SaaS staging sandboxes, Ed25519 keys, local & Jev HTTP decision models, live OSV advisory & AST/manifest code-reachability enrichment, typed OpenAI-compatible LLM agents, Prometheus/OTLP/StatsD telemetry & metrics providers) |
+| `packages/wattle-ward-contracts` | 14 reusable `pytest` port contract test suites for all storage, bus, gate-state, decision-model, enrichment, repo-inspector, replay, metrics, telemetry, sandbox, and security adapters |
+| `packages/wattle-ward-local` | Local/Docker adapters (SQLite WAL graph/ledger/gate-state, Local WORM CAS, memory bus, subprocess & SaaS staging sandboxes, Ed25519 keys, local & Jev HTTP decision models, live OSV advisory, local AST & remote GitHub code-reachability + draft PR creator, live HTTP corpus traffic replay, typed OpenAI-compatible LLM agents, Prometheus/OTLP/StatsD telemetry & metrics providers) |
 | `packages/wattle-ward-aws` | AWS Option A typed configs & `boto3` adapter implementations (Neptune openCypher, DynamoDB ledger/gate-state, S3 Object Lock CAS, EventBridge, Firecracker SSM, KMS, WAFv2, CloudWatch), 100% verified against `wattle-ward-contracts` |
 | `packages/wattle-ward-gcp` | GCP Option B typed configs & `google-cloud-*` adapter implementations (Spanner, Firestore ledger/gate-state, GCS WORM CAS, Pub/Sub, gVisor GCE, Cloud KMS, Cloud Armor, Cloud Monitoring), 100% verified against `wattle-ward-contracts` |
 | `packages/wattle-ward-runtime` | 12-factor `WattleWardSettings`, entry-point `ProviderRegistry`, DI container, FastAPI API (HMAC webhooks, `/metrics`, `/telemetry/snapshot`, `/reachability/dependency`, CI gate, zero-auth rollback), official MCP server (`--mode readonly\|full`), and CLI |

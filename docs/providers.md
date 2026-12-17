@@ -14,13 +14,13 @@ Wattle Ward isolates every infrastructure, execution, observability, model, and 
 | **Ingestion** | `GateStateStore` | `SQLiteGateStateStore` (debounce + TTL) | `DynamoDBGateStateStore` | `FirestoreGateStateStore` |
 | **Ingestion** | `CalibratedDecisionModel` | `DeterministicRuleDecisionModel` & `JevHTTPDecisionModel` | Pluggable (`local` \| `jev` \| custom) | Pluggable (`local` \| `jev` \| custom) |
 | **Enrichment** | `EnrichmentProvider` | `OSVLiveEnrichmentProvider` (live `api.osv.dev`), `CodeReachabilityEnrichmentProvider` (AST/manifest), `LLMCVEResearchProvider` (`llm_cve_research`), `DeterministicCVEResearchProvider`, `GraphContextEnrichmentProvider` | Pluggable (`wattle_ward.enrichment_providers`) | Pluggable (`wattle_ward.enrichment_providers`) |
-| **Enrichment** | `RepoInspector` | `LocalFilesystemRepoInspector` (Python AST + `pyproject.toml`, `requirements*.txt`, `package.json`, `go.mod`, `Cargo.toml`) | Pluggable (GitHub / Sourcegraph / CodeCommit) | Pluggable (GitHub / Sourcegraph / Cloud Source) |
+| **Enrichment** | `RepoInspector` | `LocalFilesystemRepoInspector` (Python AST + manifests) & `GitHubRepoInspector` (remote GitHub REST API) | Pluggable (GitHub / Sourcegraph / CodeCommit) | Pluggable (GitHub / Sourcegraph / Cloud Source) |
 | **Messaging** | `EventBus` | `InMemoryAsyncEventBus` (dedup + DLQ) | `EventBridgeMSKEventBus` | `PubSubEventBus` |
 | **Execution** | `SandboxRunner` | `SubprocessSandboxRunner` & `SaaSStagingSandboxRunner` (`saas_staging` / hardened `saas_docker`) | `FirecrackerEC2SandboxRunner` | `GVisorGCESandboxRunner` |
 | **Neural Plane** | `SynthesisAgent` | `DeterministicSynthesisAgent` & `LLMSynthesisAgent` (OpenAI-compat JSON + script safety filter) | Pluggable LLM provider | Pluggable LLM provider |
 | **Neural Plane** | `DefenseAgent` | `DeterministicDefenseAgent` & `LLMDefenseAgent` (typed WAF/eBPF + `rollback_spec`) | Pluggable LLM provider | Pluggable LLM provider |
 | **Neural Plane** | `RemediationAgent` | `DeterministicRemediationAgent` & `LLMRemediationAgent` (typed minimal-churn unified diff) | Pluggable LLM provider | Pluggable LLM provider |
-| **Validation** | `TrafficReplayEngine` | `LocalTrafficReplayEngine` | Streaming replay adapter | Streaming replay adapter |
+| **Validation** | `TrafficReplayEngine` | `LocalTrafficReplayEngine` & `HTTPTrafficReplayEngine` (real NDJSON/JSON HTTP corpus replay) | Streaming / HTTP replay adapter | Streaming / HTTP replay adapter |
 | **Security** | `KeyVerifier` | `LocalEd25519KeyVerifier` (`cryptography`) | `AWSKMSKeyVerifier` | `CloudKMSKeyVerifier` |
 | **Security** | `EdgeEnforcer` | `InMemoryEdgeEnforcer` | `AWSWAFEnvoyEnforcer` | `CloudArmorEnforcer` |
 | **Observability** | `MetricsProvider` | `InMemoryMetricsProvider` (`local`), `PrometheusMetricsProvider` (`prometheus`), `OTLPHTTPMetricsProvider` (`otlp`), `StatsDMetricsProvider` (`statsd`) | `CloudWatchMetricsProvider` (`aws_cloudwatch`) | `CloudMonitoringMetricsProvider` (`gcp_monitoring`) |
@@ -179,12 +179,13 @@ All core services, calibrated feed gates, workflows, governance engines, HTTP en
 
 ---
 
-## 6. Live Readiness Matrix (15 of 17 Ports Live Today)
+## 6. Live Readiness Matrix (17 of 17 Ports Implemented & Contract-Verified)
 
-15 of 17 ports now have live implementations in `wattle-ward-local` (`SQLiteGraphStore`, `SQLiteLedgerStore`, `LocalCASArtifactStore`, `SQLiteGateStateStore`, `InMemoryAsyncEventBus`, `LocalEd25519KeyVerifier`, `JevHTTPDecisionModel`, `OSVLiveEnrichmentProvider`, `CodeReachabilityEnrichmentProvider`, `LocalFilesystemRepoInspector`, `Prometheus`/`OTLP`/`StatsD` `MetricsProvider`, `StructuredTelemetryProvider`, `SaaSStagingSandboxRunner`, and typed OpenAI-compatible `LLMSynthesisAgent` / `LLMDefenseAgent` / `LLMRemediationAgent` / `LLMCVEResearchProvider`). The remaining 2 local simulators for full enterprise active edge defense are:
+All **17 of 17 `Protocol` ports** now have real, contract-verified implementations across `wattle-ward-local`, `wattle-ward-aws` (`boto3`), and `wattle-ward-gcp` (`google-cloud-*`):
 
-1. **Edge WAF / Proxy Controller (`EdgeEnforcer`)**: Wire local Envoy/Coraza, AWS WAF (`wattle-ward-aws`), or GCP Cloud Armor (`wattle-ward-gcp`) to deploy/unbind rules at live ingress.
-2. **Historical / Shadow Traffic Replay (`TrafficReplayEngine`)**: Wire passive ingress shadow evaluation or anonymized HTTP corpus replay to compute empirical false-positive rates ($\le 0.0001\%$).
+- **Local / Self-Hosted / SaaS**: SQLite WAL, Local WORM CAS, In-Memory Bus, Ed25519 Keys, Jev System One, OSV Live, Local AST & Remote GitHub `RepoInspector`, Draft `GitHubPRCreator`, `SaaSStagingSandboxRunner` (`subprocess` & hardened `docker`), Typed OpenAI-compatible LLM Agents, `HTTPTrafficReplayEngine`, and Prometheus/OTLP/StatsD Telemetry.
+- **AWS Option A (`wattle-ward-aws[sdk]`)**: Neptune openCypher, DynamoDB Ledger & Gate State, S3 Object Lock CAS, EventBridge, Firecracker SSM Sandbox, AWS KMS, AWS WAFv2, and CloudWatch Metrics.
+- **GCP Option B (`wattle-ward-gcp[sdk]`)**: Spanner, Firestore Ledger & Gate State, GCS WORM CAS, Cloud Pub/Sub, gVisor GCE Sandbox, Cloud KMS, Cloud Armor, and Cloud Monitoring.
 
 ---
 

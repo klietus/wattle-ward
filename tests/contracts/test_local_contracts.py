@@ -21,11 +21,12 @@ from wattle_ward_contracts import (
     RepoInspectorContractSuite,
     SandboxRunnerContractSuite,
     TelemetryProviderContractSuite,
+    TrafficReplayEngineContractSuite,
 )
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
-from wattle_ward_core.ports.execution import SandboxRunner
+from wattle_ward_core.ports.execution import SandboxRunner, TrafficReplayEngine
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
@@ -45,6 +46,7 @@ from wattle_ward_local.enrichment_providers import (
     DeterministicCVEResearchProvider,
     GraphContextEnrichmentProvider,
 )
+from wattle_ward_local.github_integration import GitHubIntegrationConfig, GitHubRepoInspector
 from wattle_ward_local.llm_agents import (
     LLMAgentConfig,
     LLMCVEResearchProvider,
@@ -53,6 +55,7 @@ from wattle_ward_local.llm_agents import (
 from wattle_ward_local.local_cas import LocalCASArtifactStore
 from wattle_ward_local.memory_bus import InMemoryAsyncEventBus
 from wattle_ward_local.memory_enforcer import InMemoryEdgeEnforcer
+from wattle_ward_local.mock_agents import LocalTrafficReplayEngine
 from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
 from wattle_ward_local.saas_sandbox import SaaSStagingSandboxConfig, SaaSStagingSandboxRunner
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
@@ -67,6 +70,7 @@ from wattle_ward_local.telemetry import (
     StatsDMetricsProvider,
     StructuredTelemetryProvider,
 )
+from wattle_ward_local.traffic_replay import HTTPTrafficReplayConfig, HTTPTrafficReplayEngine
 
 
 class TestLocalGraphStoreContract(GraphStoreContractSuite):
@@ -306,3 +310,40 @@ class TestStructuredTelemetryContract(TelemetryProviderContractSuite):
     @pytest.fixture
     def telemetry_provider(self) -> TelemetryProvider:
         return StructuredTelemetryProvider(metrics=InMemoryMetricsProvider())
+
+
+class TestLocalTrafficReplayContract(TrafficReplayEngineContractSuite):
+    @pytest.fixture
+    def replay_engine(self) -> TrafficReplayEngine:
+        return LocalTrafficReplayEngine()
+
+
+class TestHTTPTrafficReplayContract(TrafficReplayEngineContractSuite):
+    @pytest.fixture
+    def replay_engine(self) -> TrafficReplayEngine:
+        return HTTPTrafficReplayEngine(
+            HTTPTrafficReplayConfig(target_base_url="http://replay.local"),
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="ok")),
+        )
+
+
+class TestGitHubRepoInspectorContract(RepoInspectorContractSuite):
+    @pytest.fixture
+    def repo_inspector(self) -> RepoInspector:
+        import base64
+
+        pyproject_b64 = base64.b64encode(
+            b'[project]\nname = "svc"\ndependencies = ["PyYAML>=6.0"]\n'
+        ).decode("ascii")
+
+        def _handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/repos/acme/svc/contents/pyproject.toml":
+                return httpx.Response(200, json={"content": pyproject_b64})
+            if req.url.path == "/search/code":
+                return httpx.Response(200, json={"items": [{"path": "src/app.py"}]})
+            return httpx.Response(404)
+
+        return GitHubRepoInspector(
+            GitHubIntegrationConfig(api_url="https://api.github.local", repos=("acme/svc",)),
+            transport=httpx.MockTransport(_handler),
+        )

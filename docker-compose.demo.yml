@@ -1,0 +1,61 @@
+# Live runnable Wattle Ward demo stack:
+#   docker compose -f docker-compose.demo.yml up --build
+#
+# Services:
+#   - wattle-ward:      http://localhost:8000 (/healthz, /readyz, /metrics, /telemetry/snapshot)
+#   - staging-payments: http://localhost:8080 (intentionally vulnerable staging target + WAF toggle)
+#   - prometheus:       http://localhost:9090 (scraping wattle-ward:8000/metrics every 5s)
+
+services:
+  wattle-ward:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      WATTLE_ENV: "dev"
+      WATTLE_DATA_DIR: "/data"
+      WATTLE_METRICS_BACKEND: "prometheus"
+      WATTLE_STRUCTURED_LOGS: "true"
+      WATTLE_SANDBOX_MODE: "saas_staging"
+      WATTLE_STAGING_ALLOWED_HOSTS: "staging-payments"
+      WATTLE_STAGING_DEFAULT_TARGET_URL: "http://staging-payments:8080"
+      WATTLE_STAGING_ALLOW_PRIVATE_NETWORKS: "true"
+      WATTLE_STAGING_REGRESSION_HEALTH_PATH: "/healthz"
+      WATTLE_REPLAY_BACKEND: "http"
+      WATTLE_REPLAY_TARGET_URL: "http://staging-payments:8080"
+      WATTLE_REPLAY_CORPUS_DIR: "/demo/corpus"
+    ports:
+      - "8000:8000"
+    volumes:
+      - wattle_demo_data:/data
+      - ./demo/corpus:/demo/corpus:ro
+    depends_on:
+      - staging-payments
+
+  staging-payments:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["python3", "/demo/staging_payments_app.py"]
+    environment:
+      STAGING_HOST: "0.0.0.0"
+      STAGING_PORT: "8080"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./demo:/demo:ro
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./demo/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - wattle-ward
+
+volumes:
+  wattle_demo_data:
