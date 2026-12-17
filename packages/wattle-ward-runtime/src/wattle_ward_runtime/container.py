@@ -1,0 +1,338 @@
+"""WattleWardContainer — async composition root wiring all ports, gates, workflows, and governance."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from wattle_ward_core.domain.enums import DebounceMode, GateAction
+from wattle_ward_core.domain.ingestion import (
+    DebouncePolicy,
+    FeedEventEnvelope,
+    FeedGateCalibration,
+    GateDecision,
+)
+from wattle_ward_core.governance.attestation import HITLAttestationGate
+from wattle_ward_core.governance.circuit_breaker import CircuitBreakerMonitor
+from wattle_ward_core.governance.rollback import ZeroAuthRollbackEngine
+from wattle_ward_core.ingestion.gate import FeedDecisionGateEngine
+from wattle_ward_core.ports.artifacts import ArtifactStore
+from wattle_ward_core.ports.bus import EventBus
+from wattle_ward_core.ports.execution import (
+    SandboxRunner,
+)
+from wattle_ward_core.ports.graph import GraphStore
+from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
+from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
+from wattle_ward_core.services.graph_service import SymbolicGraphService
+from wattle_ward_core.services.inheritance import PRContextInheritanceService
+from wattle_ward_core.services.intake import VulnerabilityIntakeService
+from wattle_ward_core.services.lineage import LineageService
+from wattle_ward_core.services.scoring import BlastRadiusScorer
+from wattle_ward_core.watchers.deployment_infra import DeploymentInfraWatcher
+from wattle_ward_core.watchers.docs_as_code import DocsAsCodeWatcher
+from wattle_ward_core.watchers.github_pr import GitHubPRWatcher
+from wattle_ward_core.watchers.jira_project import JiraProjectWatcher
+from wattle_ward_core.watchers.policy_control import PolicyControlWatcher
+from wattle_ward_core.workflows.enrichment import EnrichmentWorkflow
+from wattle_ward_core.workflows.mitigation import MitigationSynthesisWorkflow
+from wattle_ward_core.workflows.naked_repro_gate import NakedReproGateWorkflow
+from wattle_ward_core.workflows.regression_gate import RegressionGateWorkflow
+from wattle_ward_core.workflows.remediation import CodeRemediationWorkflow
+from wattle_ward_core.workflows.subscriptions import register_default_subscriptions
+from wattle_ward_core.workflows.verification import TwoStageVerificationWorkflow
+
+from wattle_ward_runtime.config import WattleWardSettings
+from wattle_ward_runtime.registry import ProviderRegistry
+
+
+def default_feed_calibrations() -> dict[str, FeedGateCalibration]:
+    """Default per-feed calibration profiles for all 6 ingestion channels."""
+    return {
+        "cve_findings": FeedGateCalibration(
+            feed_id="cve_findings",
+            calibration_version="cve-v1",
+            dedup_ttl_seconds=600,
+            debounce=DebouncePolicy(mode=DebounceMode.NONE, window_ms=0, max_wait_ms=0),
+            default_route_targets=["service:intake"],
+            required_payload_fields=["affected_service"],
+            bypass_predicates={"trust_ring": ["ring_0"], "active_exploit": [True]},
+        ),
+        "github_pr": FeedGateCalibration(
+            feed_id="github_pr",
+            calibration_version="gh-v1",
+            dedup_ttl_seconds=300,
+            debounce=DebouncePolicy(mode=DebounceMode.NONE, window_ms=0, max_wait_ms=0),
+            default_route_targets=["watcher:github_pr"],
+            required_payload_fields=["repo", "pr_number"],
+            bypass_predicates={"status": ["merged"]},
+        ),
+        "docs_as_code": FeedGateCalibration(
+            feed_id="docs_as_code",
+            calibration_version="dac-v1",
+            dedup_ttl_seconds=300,
+            default_route_targets=["watcher:docs_as_code"],
+            required_payload_fields=["doc_type"],
+        ),
+        "jira_project": FeedGateCalibration(
+            feed_id="jira_project",
+            calibration_version="jira-v1",
+            dedup_ttl_seconds=300,
+            default_route_targets=["watcher:jira_project"],
+        ),
+        "deployments": FeedGateCalibration(
+            feed_id="deployments",
+            calibration_version="dep-v1",
+            dedup_ttl_seconds=120,
+            default_route_targets=["watcher:deployments"],
+            bypass_predicates={"rollout_state": ["prod_100", "rolled_back"]},
+        ),
+        "policy_controls": FeedGateCalibration(
+            feed_id="policy_controls",
+            calibration_version="pol-v1",
+            dedup_ttl_seconds=60,
+            default_route_targets=["watcher:policy_controls"],
+            required_payload_fields=["control_id"],
+        ),
+    }
+
+
+class WattleWardContainer:
+    """Composition root assembling all configured Wattle Ward components cleanly."""
+
+    def __init__(
+        self,
+        settings: WattleWardSettings | None = None,
+        *,
+        registry: ProviderRegistry | None = None,
+        decision_model_override: CalibratedDecisionModel | None = None,
+        calibrations: dict[str, FeedGateCalibration] | None = None,
+    ) -> None:
+        self.settings = settings or WattleWardSettings()
+        self.registry = registry or ProviderRegistry()
+        cfg = self.settings.to_adapter_config()
+
+        # Resolve ports dynamically via entry-point ProviderRegistry
+        self.graph_store: GraphStore = self.registry.get_adapter_provider(
+            self.settings.graph_backend
+        ).build_graph_store(cfg)
+        self.ledger_store: LedgerStore = self.registry.get_adapter_provider(
+            self.settings.ledger_backend
+        ).build_ledger_store(cfg)
+        self.gate_state_store: GateStateStore = self.registry.get_adapter_provider(
+            self.settings.gate_state_backend
+        ).build_gate_state_store(cfg)
+        self.artifact_store: ArtifactStore = self.registry.get_adapter_provider(
+            self.settings.artifacts_backend
+        ).build_artifact_store(cfg)
+        self.event_bus: EventBus = self.registry.get_adapter_provider(
+            self.settings.bus_backend
+        ).build_event_bus(cfg, self.ledger_store)
+        self.sandbox_runner: SandboxRunner = self.registry.get_adapter_provider(
+            self.settings.sandbox_backend
+        ).build_sandbox_runner(cfg)
+        self.key_verifier: KeyVerifier = self.registry.get_adapter_provider(
+            self.settings.key_verifier_backend
+        ).build_key_verifier(cfg)
+        self.edge_enforcer: EdgeEnforcer = self.registry.get_adapter_provider(
+            self.settings.enforcer_backend
+        ).build_edge_enforcer(cfg)
+
+        self.decision_model: CalibratedDecisionModel = (
+            decision_model_override
+            or self.registry.build_decision_model(self.settings.decision_model_provider, cfg)
+        )
+        (
+            self.synthesis_agent,
+            self.defense_agent,
+            self.remediation_agent,
+            self.replay_engine,
+        ) = self.registry.build_agents_and_replay(self.settings.sandbox_backend, cfg)
+
+        self.enrichment_providers = self.registry.build_enrichment_providers(
+            self.settings.enrichment_provider_names()
+        )
+
+        # Core deterministic services
+        self.graph_service = SymbolicGraphService(
+            graph=self.graph_store,
+            ledger=self.ledger_store,
+            bus=self.event_bus,
+        )
+        self.intake_service = VulnerabilityIntakeService(self.graph_service)
+        self.inheritance_service = PRContextInheritanceService(self.graph_service)
+        self.scorer = BlastRadiusScorer(self.graph_service)
+        self.lineage_service = LineageService(self.graph_service)
+
+        # Calibrated feed decision gate
+        self.feed_gate = FeedDecisionGateEngine(
+            gate_state=self.gate_state_store,
+            ledger=self.ledger_store,
+            decision_model=self.decision_model,
+            calibrations=calibrations or default_feed_calibrations(),
+        )
+
+        # Deterministic workflows
+        self.enrichment_workflow = EnrichmentWorkflow(
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            providers=self.enrichment_providers,
+            scorer=self.scorer,
+        )
+        self.verification_workflow = TwoStageVerificationWorkflow(
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            sandbox_runner=self.sandbox_runner,
+            synthesis_agent=self.synthesis_agent,
+        )
+        self.mitigation_workflow = MitigationSynthesisWorkflow(
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            sandbox_runner=self.sandbox_runner,
+            defense_agent=self.defense_agent,
+            replay_engine=self.replay_engine,
+            enforcer=self.edge_enforcer,
+        )
+        self.remediation_workflow = CodeRemediationWorkflow(
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            sandbox_runner=self.sandbox_runner,
+            remediation_agent=self.remediation_agent,
+        )
+        self.naked_repro_workflow = NakedReproGateWorkflow(
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            sandbox_runner=self.sandbox_runner,
+            enforcer=self.edge_enforcer,
+        )
+        self.regression_gate_workflow = RegressionGateWorkflow(
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            sandbox_runner=self.sandbox_runner,
+            enforcer=self.edge_enforcer,
+        )
+
+        # Governance engines
+        self.attestation_gate = HITLAttestationGate(
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            key_verifier=self.key_verifier,
+            enforcer=self.edge_enforcer,
+            token_ttl_seconds=self.settings.hitl_token_ttl_seconds,
+        )
+        self.rollback_engine = ZeroAuthRollbackEngine(
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            enforcer=self.edge_enforcer,
+        )
+        self.circuit_breaker = CircuitBreakerMonitor(self.rollback_engine)
+
+        # Scoped deterministic watchers
+        self.github_watcher = GitHubPRWatcher(self.graph_service, self.inheritance_service)
+        self.docs_watcher = DocsAsCodeWatcher(self.graph_service)
+        self.jira_watcher = JiraProjectWatcher(self.graph_service)
+        self.deployment_watcher = DeploymentInfraWatcher(self.graph_service)
+        self.policy_watcher = PolicyControlWatcher(self.graph_service)
+
+        if self.settings.enable_reactive_workflows:
+            register_default_subscriptions(
+                bus=self.event_bus,
+                graph_service=self.graph_service,
+                scorer=self.scorer,
+                enrichment_workflow=self.enrichment_workflow,
+                verification_workflow=self.verification_workflow,
+                mitigation_workflow=self.mitigation_workflow,
+                naked_repro_workflow=self.naked_repro_workflow,
+            )
+
+        self._started = False
+
+    async def start(self) -> None:
+        if not self._started:
+            await self.graph_store.initialize()
+            await self.ledger_store.initialize()
+            await self.gate_state_store.initialize()
+            self._started = True
+
+    async def close(self) -> None:
+        if self._started:
+            await self.gate_state_store.close()
+            await self.ledger_store.close()
+            await self.graph_store.close()
+            self._started = False
+
+    async def __aenter__(self) -> WattleWardContainer:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+    async def ingest_feed_event(
+        self,
+        envelope: FeedEventEnvelope,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Run an external feed event through its calibrated gate and dispatch routed targets."""
+        decision = await self.feed_gate.ingest(envelope, now=now)
+        dispatch_results = await self._dispatch_gate_decision(decision)
+        return {
+            "decision": decision.model_dump(mode="json"),
+            "dispatched": dispatch_results,
+        }
+
+    async def flush_debounced_feeds(self, *, now: datetime | None = None) -> list[dict[str, Any]]:
+        """Flush settled debounce buckets and dispatch any routed decisions."""
+        decisions = await self.feed_gate.flush_due_debounces(now=now)
+        outputs: list[dict[str, Any]] = []
+        for decision in decisions:
+            dispatched = await self._dispatch_gate_decision(decision)
+            outputs.append({"decision": decision.model_dump(mode="json"), "dispatched": dispatched})
+        return outputs
+
+    async def _dispatch_gate_decision(self, decision: GateDecision) -> list[dict[str, Any]]:
+        if decision.action not in {GateAction.ROUTE, GateAction.ESCALATE}:
+            return []
+
+        results: list[dict[str, Any]] = []
+        payload = decision.coalesced_payload
+        delivery_id = decision.external_delivery_id
+
+        for target in decision.route_targets:
+            if target == "service:intake":
+                intake_res = await self.intake_service.ingest_finding(payload)
+                results.append(
+                    {
+                        "target": target,
+                        "vulnerability_id": intake_res.vulnerability.node_id,
+                        "deduplicated": intake_res.deduplicated,
+                    }
+                )
+            elif target == "watcher:github_pr":
+                res = await self.github_watcher.process_event(
+                    external_delivery_id=delivery_id, payload=payload, already_deduped=True
+                )
+                results.append({"target": target, **res})
+            elif target == "watcher:docs_as_code":
+                res = await self.docs_watcher.process_event(
+                    external_delivery_id=delivery_id, payload=payload, already_deduped=True
+                )
+                results.append({"target": target, **res})
+            elif target == "watcher:jira_project":
+                res = await self.jira_watcher.process_event(
+                    external_delivery_id=delivery_id, payload=payload, already_deduped=True
+                )
+                results.append({"target": target, **res})
+            elif target == "watcher:deployments":
+                res = await self.deployment_watcher.process_event(
+                    external_delivery_id=delivery_id, payload=payload, already_deduped=True
+                )
+                results.append({"target": target, **res})
+            elif target == "watcher:policy_controls":
+                res = await self.policy_watcher.process_event(
+                    external_delivery_id=delivery_id, payload=payload, already_deduped=True
+                )
+                results.append({"target": target, **res})
+        return results

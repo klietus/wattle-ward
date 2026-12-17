@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wattle-ward-runtime"
+version = "0.1.0"
+description = "Runtime settings, entry-point registry, DI container, FastAPI API, FastMCP server, and CLI for Wattle Ward"
+requires-python = ">=3.12"
+dependencies = [
+    "wattle-ward-core",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "mcp>=2.0.0",
+    "pydantic-settings>=2.7.0",
+]
+
+[project.optional-dependencies]
+local = ["wattle-ward-local"]
+aws = ["wattle-ward-aws"]
+gcp = ["wattle-ward-gcp"]
+
+[project.scripts]
+wattle-ward = "wattle_ward_runtime.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wattle_ward_runtime"]

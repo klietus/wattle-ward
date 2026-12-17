@@ -1,0 +1,52 @@
+services:
+  # Local / single-container mode: runs FastAPI webhooks, calibrated feed gates,
+  # zero-auth emergency rollback, CI regression gate, and in-process reactive bus.
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wattle-ward:local
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    environment:
+      WATTLE_ENV: ${WATTLE_ENV:-dev}
+      WATTLE_DATA_DIR: /data
+      WATTLE_WEBHOOK_SECRET: ${WATTLE_WEBHOOK_SECRET:-}
+      WATTLE_DECISION_MODEL_BACKEND: ${WATTLE_DECISION_MODEL_BACKEND:-local}
+      WATTLE_JEV_ENDPOINT: ${WATTLE_JEV_ENDPOINT:-http://jev:8081/v1/decide}
+      WATTLE_ENRICHMENT_PROVIDERS: ${WATTLE_ENRICHMENT_PROVIDERS:-cve_research,graph_context}
+    volumes:
+      - wattle_data:/data
+    healthcheck:
+      test: ["CMD", "wattle-ward", "healthcheck", "--url", "http://127.0.0.1:8000/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # Distributed mode (--profile distributed): scale independently when using
+  # a distributed EventBus backend (AWS EventBridge/MSK or GCP Pub/Sub).
+  worker:
+    image: wattle-ward:local
+    profiles: ["distributed"]
+    command: ["worker", "--interval", "5.0"]
+    environment:
+      WATTLE_ENV: ${WATTLE_ENV:-prod}
+      WATTLE_DATA_DIR: /data
+      WATTLE_BUS_BACKEND: ${WATTLE_BUS_BACKEND:-local}
+    volumes:
+      - wattle_data:/data
+
+  mcp:
+    image: wattle-ward:local
+    profiles: ["distributed"]
+    command: ["mcp", "--mode", "readonly", "--transport", "streamable-http"]
+    environment:
+      WATTLE_ENV: ${WATTLE_ENV:-dev}
+      WATTLE_DATA_DIR: /data
+      WATTLE_MCP_MODE: ${WATTLE_MCP_MODE:-readonly}
+    volumes:
+      - wattle_data:/data
+
+volumes:
+  wattle_data:

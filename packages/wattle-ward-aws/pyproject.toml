@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wattle-ward-aws"
+version = "0.1.0"
+description = "AWS Option A adapter stubs and configurations for Wattle Ward"
+requires-python = ">=3.12"
+dependencies = [
+    "wattle-ward-core",
+]
+
+[project.optional-dependencies]
+sdk = [
+    "boto3>=1.36.0",
+]
+
+[project.entry-points."wattle_ward.adapters"]
+aws = "wattle_ward_aws.provider:AWSAdapterProvider"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wattle_ward_aws"]

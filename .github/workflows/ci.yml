@@ -1,0 +1,83 @@
+name: CI — Lint, Typecheck, Tests & Container
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-typecheck-test:
+    name: Ruff, Mypy Strict & Pytest (>=90% Coverage)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync workspace dependencies
+        run: uv sync --frozen --all-packages
+
+      - name: Ruff lint
+        run: uv run ruff check packages tests
+
+      - name: Ruff format check
+        run: uv run ruff format --check packages tests
+
+      - name: Mypy strict static type check
+        run: |
+          uv run mypy --strict \
+            packages/wattle-ward-core/src \
+            packages/wattle-ward-local/src \
+            packages/wattle-ward-aws/src \
+            packages/wattle-ward-gcp/src \
+            packages/wattle-ward-runtime/src \
+            packages/wattle-ward-contracts/src
+
+      - name: Pytest suite with >=90% coverage gate
+        run: |
+          uv run pytest -v \
+            --cov=wattle_ward_core \
+            --cov=wattle_ward_local \
+            --cov=wattle_ward_aws \
+            --cov=wattle_ward_gcp \
+            --cov=wattle_ward_runtime \
+            --cov-report=term-missing \
+            --cov-fail-under=90
+
+  docker-smoke:
+    name: Docker Build & Multi-Entrypoint Smoke Test
+    runs-on: ubuntu-latest
+    needs: [lint-typecheck-test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build single multi-entrypoint image
+        run: docker build -t wattle-ward:ci .
+
+      - name: Smoke test demo & worker entrypoints
+        run: |
+          docker run --rm wattle-ward:ci demo
+          docker run --rm wattle-ward:ci worker --interval 0.01 --max-cycles 1
+
+      - name: Smoke test serve & healthcheck entrypoints
+        run: |
+          docker run -d --name wattle-ci wattle-ward:ci serve --host 0.0.0.0 --port 8000
+          sleep 2
+          docker exec wattle-ci wattle-ward healthcheck --url http://127.0.0.1:8000/healthz
+          docker rm -f wattle-ci

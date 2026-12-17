@@ -1,0 +1,79 @@
+[project]
+name = "wattle-ward-workspace"
+version = "0.1.0"
+description = "Wattle Ward — Agentic Vulnerability Triage, Reproduction, and Deterministic Mitigation Platform"
+requires-python = ">=3.12"
+dependencies = [
+    "wattle-ward-core",
+    "wattle-ward-local",
+    "wattle-ward-aws",
+    "wattle-ward-gcp",
+    "wattle-ward-runtime",
+    "wattle-ward-contracts",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.9.0",
+    "mypy>=1.14.0",
+    "httpx>=0.28.0",
+]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+wattle-ward-core = { workspace = true }
+wattle-ward-local = { workspace = true }
+wattle-ward-aws = { workspace = true }
+wattle-ward-gcp = { workspace = true }
+wattle-ward-runtime = { workspace = true }
+wattle-ward-contracts = { workspace = true }
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+disallow_any_generics = true
+plugins = ["pydantic.mypy"]
+mypy_path = [
+    "packages/wattle-ward-core/src",
+    "packages/wattle-ward-local/src",
+    "packages/wattle-ward-aws/src",
+    "packages/wattle-ward-gcp/src",
+    "packages/wattle-ward-runtime/src",
+    "packages/wattle-ward-contracts/src",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    "aws_integration: requires live AWS credentials and resources",
+    "gcp_integration: requires live GCP credentials and resources",
+]
+
+[tool.coverage.run]
+branch = true
+omit = ["*/__pycache__/*", "*/tests/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "\\.\\.\\.",
+    "@abstractmethod",
+]
