@@ -121,3 +121,26 @@ Software engineers run `wattle-ward mcp --mode readonly --transport stdio` from 
 - With `DebouncePolicy(mode=DebounceMode.COALESCE, window_ms=5000, max_wait_ms=15000)`, `FeedDecisionGateEngine` collapses the 8 PR webhook pushes into **1 coalesced event**, preventing redundant graph churn and sandbox spins.
 - `JevHTTPDecisionModel` calls TypeSafe AI's System One API (`/v1/systemone`) with parallel `Choice` (`gate_action`), `Noul` (`is_valid_signal`), and `Score` (`consequence_score`) primitives in a single forward pass—dropping high-confidence noise (`confidence >= allow_drop_below`) with zero free-text parsing while deterministically failing safe to `ROUTE` / `ESCALATE` whenever confidence is low, Jev times out, or a Ring-0 safety predicate matches.
 - Operators inspect live signal-to-noise and fallback rates at `GET /gates/metrics` to tune per-feed `FeedGateCalibration` versions.
+
+---
+
+## Use Case 8: Live Observability, Rollback SLO Monitoring & Telemetry Inspection
+
+**Scenario**: SRE and AppSec teams want to scrape Wattle Ward into Prometheus/Grafana, push OTLP metrics to an OpenTelemetry Collector, or inspect live spans and `<100ms` rollback SLO health from an AI assistant.
+
+- **Prometheus Scrape Endpoint**:
+  ```bash
+  curl -s http://localhost:8000/metrics
+  # Exposes wattle_ward_gate_events_total, wattle_ward_rollback_duration_ms_*,
+  # wattle_ward_enrichment_runs_total, wattle_ward_http_requests_total, etc.
+  ```
+- **JSON Telemetry & Recent Spans Snapshot**:
+  - HTTP: `GET /telemetry/snapshot?limit=50`
+  - MCP (`--mode readonly` or `--mode full`): `get_telemetry_snapshot(span_limit=25)`
+- **Push to OTLP / DogStatsD**:
+  ```bash
+  WATTLE_METRICS_BACKEND=otlp \
+  WATTLE_OTLP_ENDPOINT=https://otel-collector.internal:4318/v1/metrics \
+  WATTLE_STRUCTURED_LOGS=true \
+  wattle-ward serve
+  ```

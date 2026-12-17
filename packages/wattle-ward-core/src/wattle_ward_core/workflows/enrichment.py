@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from wattle_ward_core.domain.enrichment import (
@@ -24,9 +25,11 @@ from wattle_ward_core.domain.nodes.endpoint import EndpointNode
 from wattle_ward_core.domain.nodes.service import ServiceNode
 from wattle_ward_core.domain.nodes.threat_model import ThreatModelNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
+from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.traces import ReasoningTrace, SymbolTraceEntry
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.enrichment import EnrichmentProvider
+from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.scoring import BlastRadiusScorer
 
@@ -41,16 +44,46 @@ class EnrichmentWorkflow:
         artifacts: ArtifactStore,
         providers: list[EnrichmentProvider],
         scorer: BlastRadiusScorer | None = None,
+        telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._graph = graph_service
         self._artifacts = artifacts
         self._providers = list(providers)
         self._scorer = scorer
+        self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     def register_provider(self, provider: EnrichmentProvider) -> None:
         self._providers.append(provider)
 
     async def enrich_vulnerability(
+        self,
+        vuln_id: str,
+        *,
+        triggering_event_hash: str | None = None,
+    ) -> EnrichmentOutcome:
+        t0 = time.perf_counter()
+        with self._telemetry.start_span(
+            "enrichment.vulnerability", attributes={"vuln_id": vuln_id}
+        ) as span:
+            outcome = await self._enrich_vulnerability_inner(
+                vuln_id, triggering_event_hash=triggering_event_hash
+            )
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            in_use_label = "unknown" if outcome.in_use is None else str(outcome.in_use).lower()
+            span.set_attribute("final_status", outcome.final_status.value)
+            span.set_attribute("in_use", in_use_label)
+            self._telemetry.metrics.increment(
+                MetricNames.ENRICHMENT_RUNS_TOTAL,
+                tags={"status": outcome.final_status.value, "in_use": in_use_label},
+            )
+            self._telemetry.metrics.observe_histogram(
+                MetricNames.ENRICHMENT_DURATION_MS,
+                duration_ms,
+                tags={"status": outcome.final_status.value},
+            )
+            return outcome
+
+    async def _enrich_vulnerability_inner(
         self,
         vuln_id: str,
         *,
@@ -143,8 +176,13 @@ class EnrichmentWorkflow:
                 deployments=deployments_dump,
                 threat_models=threat_models_dump,
             )
+            provider_t0 = time.perf_counter()
             try:
-                res = await provider.enrich(request)
+                with self._telemetry.start_span(
+                    "enrichment.provider",
+                    attributes={"provider_id": provider.provider_id, "vuln_id": vuln.node_id},
+                ):
+                    res = await provider.enrich(request)
                 results.append(res)
                 if res.affected_package and not vuln_snapshot.get("affected_package"):
                     vuln_snapshot["affected_package"] = res.affected_package
@@ -172,6 +210,12 @@ class EnrichmentWorkflow:
                         status=EnrichmentStatus.FAILED,
                         notes=f"provider_error:{type(exc).__name__}:{exc}",
                     )
+                )
+            finally:
+                self._telemetry.metrics.observe_histogram(
+                    MetricNames.ENRICHMENT_PROVIDER_DURATION_MS,
+                    (time.perf_counter() - provider_t0) * 1000.0,
+                    tags={"provider_id": provider.provider_id},
                 )
 
         # Deterministic applicability & merge rules

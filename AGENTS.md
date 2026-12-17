@@ -156,11 +156,12 @@ Infrastructure and model dependencies are isolated behind focused `Protocol` int
 - **Enrichment**: `EnrichmentProvider` (supports deterministic CVE/graph providers, agentic LLM CVE researchers, NVD/OSV/GHSA plugins).
 - **Execution**: `SandboxRunner`, `SynthesisAgent`, `DefenseAgent`, `RemediationAgent`, `TrafficReplayEngine`.
 - **Security**: `KeyVerifier`, `EdgeEnforcer`.
+- **Observability**: `MetricsProvider` (`local`, `prometheus`, `otlp`, `statsd`, `aws_cloudwatch`, `gcp_monitoring`), `TelemetryProvider` (`StructuredTelemetryProvider`).
 
 ### How to Implement or Swap an Adapter / Provider
 1. Implement the target `Protocol` in `wattle-ward-aws`, `wattle-ward-gcp`, `wattle-ward-local`, or a new provider package.
-2. Expose a provider factory via `[project.entry-points."wattle_ward.adapters"]` (infrastructure & decision models) or `[project.entry-points."wattle_ward.enrichment_providers"]` (enrichment workflows) in that package's `pyproject.toml`.
-3. Select the backend via environment variables (`WATTLE_GRAPH_BACKEND`, `WATTLE_LEDGER_BACKEND`, `WATTLE_ARTIFACTS_BACKEND`, `WATTLE_GATE_STATE_BACKEND`, `WATTLE_DECISION_MODEL_BACKEND=local|jev`, `WATTLE_JEV_ENDPOINT`, `WATTLE_ENRICHMENT_PROVIDERS`, `WATTLE_BUS_BACKEND`, `WATTLE_SANDBOX_BACKEND`, `WATTLE_KEY_VERIFIER_BACKEND`, `WATTLE_ENFORCER_BACKEND`).
+2. Expose a provider factory via `[project.entry-points."wattle_ward.adapters"]` (infrastructure & decision models), `[project.entry-points."wattle_ward.enrichment_providers"]` (enrichment workflows), or `[project.entry-points."wattle_ward.metrics_providers"]` (metrics backends) in that package's `pyproject.toml`.
+3. Select the backend via environment variables (`WATTLE_GRAPH_BACKEND`, `WATTLE_LEDGER_BACKEND`, `WATTLE_ARTIFACTS_BACKEND`, `WATTLE_GATE_STATE_BACKEND`, `WATTLE_DECISION_MODEL_BACKEND=local|jev`, `WATTLE_JEV_ENDPOINT`, `WATTLE_ENRICHMENT_PROVIDERS`, `WATTLE_METRICS_BACKEND=local|prometheus|otlp|statsd|aws_cloudwatch|gcp_monitoring`, `WATTLE_BUS_BACKEND`, `WATTLE_SANDBOX_BACKEND`, `WATTLE_KEY_VERIFIER_BACKEND`, `WATTLE_ENFORCER_BACKEND`).
 4. **Mandatory Conformance**: Subclass the corresponding test suite in `wattle-ward-contracts` and verify 100% pass before merging.
 
 ---
@@ -174,7 +175,7 @@ Infrastructure and model dependencies are isolated behind focused `Protocol` int
   - Never log or commit private keys, API keys, secrets, or `.env` files.
   - External webhook routes (`/webhooks/*`) MUST verify HMAC-SHA256 signatures (`WATTLE_WEBHOOK_SECRET`, e.g., `X-Hub-Signature-256` / `X-Wattle-Signature-256`) unless `WATTLE_ENV=dev` explicitly disables verification for local testing.
   - Emergency rollback (`/emergency/rollback/{vuln_id}` and MCP `abort_mitigation_rollback`) remains intentionally **zero-auth**, bypasses feed debounce/decision gates, is strictly scoped to CAS-verified `rollback_spec` execution, and emits structured audit + rollback-anomaly telemetry events.
-  - MCP server supports `--mode readonly` (Section 6 developer graph & dependency reachability queries only) and `--mode full` (all 13 operational + query tools).
+  - MCP server supports `--mode readonly` (Section 6 developer graph, reachability, and telemetry queries only — 9 tools) and `--mode full` (all 14 operational + query tools).
   - Always verify SHA-256 digests when reading from `ArtifactStore` before executing `repro.sh` or `rollback_spec`.
   - Always scrub environment variables and wipe ephemeral directories on `SandboxRunner.destroy()`.
 - **Mandatory Verification Before Completion**:
@@ -202,7 +203,7 @@ One container image (`Dockerfile`) ships with `ENTRYPOINT ["wattle-ward"]` and s
 | Command | Role |
 |---|---|
 | `wattle-ward serve` | FastAPI calibrated feed gates + webhooks, CI regression gate, zero-auth emergency rollback, `/healthz`, `/readyz`, in-process reactive bus + debounce flusher + circuit breaker (+ optional MCP HTTP) |
-| `wattle-ward mcp --mode readonly\|full --transport stdio\|streamable-http` | Official MCP server exposing developer & reachability query tools (`readonly`) or all 13 operational + query tools (`full`) |
+| `wattle-ward mcp --mode readonly\|full --transport stdio\|streamable-http` | Official MCP server exposing developer, reachability & telemetry query tools (`readonly`) or all 14 operational + query tools (`full`) |
 | `wattle-ward worker` | Standalone reactive workflow, debounce flusher & circuit-breaker worker (for distributed `EventBus` backends such as AWS EventBridge/MSK or GCP Pub/Sub) |
 | `wattle-ward regression-gate --service <id> --image <digest>` | Runs the Canonical Security Corpus (`OracleNode`s) for a release candidate and reports pass/fail |
 | `wattle-ward demo` | End-to-end local scenario walkthrough (calibrated feed gate → CVE enrichment → Stage 1/2 → replay → shadow → Ed25519 HITL → rollback → remediation → Naked Repro Gate) |

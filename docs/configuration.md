@@ -52,6 +52,15 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_OSV_ENDPOINT` | `https://api.osv.dev` | Base URL for `OSVLiveEnrichmentProvider` (`/v1/vulns/{id}` and `/v1/query`). |
 | `WATTLE_OSV_TIMEOUT_S` | `5.0` | HTTP timeout (seconds) for live OSV advisory lookups. |
 | `WATTLE_REPO_ROOTS` | *(unset)* | Comma-separated local repository paths scanned by `LocalFilesystemRepoInspector` / `code_reachability` (e.g., `/repos/payments,/repos/checkout`). |
+| `WATTLE_METRICS_BACKEND` | `local` | Pluggable `MetricsProvider` entry-point name (`local` \| `prometheus` \| `otlp` \| `statsd` \| `aws_cloudwatch` \| `gcp_monitoring` \| custom). |
+| `WATTLE_TELEMETRY_SERVICE_NAME` | `wattle-ward` | Logical service name stamped onto OTLP `resourceMetrics` (`service.name`) and structured JSON telemetry logs. |
+| `WATTLE_STRUCTURED_LOGS` | `false` | Emit structured JSON telemetry logs with `trace_id`/`span_id` correlation and automatic secret redaction. |
+| `WATTLE_OTLP_ENDPOINT` | `http://127.0.0.1:4318/v1/metrics` | OpenTelemetry OTLP/HTTP JSON metrics ingest endpoint (used when `WATTLE_METRICS_BACKEND=otlp`). |
+| `WATTLE_OTLP_API_KEY` | *(unset)* | Optional Bearer token sent in `Authorization` header for OTLP collectors (Grafana Cloud, Honeycomb, Datadog, etc.). |
+| `WATTLE_OTLP_TIMEOUT_S` | `3.0` | Non-blocking HTTP timeout (seconds) for OTLP metric exports (export errors never crash control-plane operations). |
+| `WATTLE_STATSD_HOST` | `127.0.0.1` | Target StatsD / DogStatsD UDP host (used when `WATTLE_METRICS_BACKEND=statsd`). |
+| `WATTLE_STATSD_PORT` | `8125` | Target StatsD / DogStatsD UDP port. |
+| `WATTLE_STATSD_PREFIX` | `wattle_ward` | Metric name prefix for StatsD datagrams. |
 
 ---
 
@@ -111,6 +120,7 @@ AWSAdapterConfig(
     step_functions_arn="",
     kms_key_id="alias/wattle-ward-hitl-verifier",
     waf_web_acl_arn="",
+    cloudwatch_namespace="WattleWard",
 )
 ```
 
@@ -128,6 +138,7 @@ GCPAdapterConfig(
     gce_sandbox_pool="wattle-ward-gvisor-pool",
     cloud_kms_keyring="wattle-ward-hitl-keyring",
     cloud_armor_policy="wattle-ward-edge-policy",
+    monitoring_metric_prefix="custom.googleapis.com/wattle_ward",
 )
 ```
 

@@ -17,8 +17,10 @@ from wattle_ward_contracts import (
     GraphStoreContractSuite,
     KeyVerifierContractSuite,
     LedgerStoreContractSuite,
+    MetricsProviderContractSuite,
     RepoInspectorContractSuite,
     SandboxRunnerContractSuite,
+    TelemetryProviderContractSuite,
 )
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
@@ -28,6 +30,7 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
+from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 from wattle_ward_local.code_reachability import (
     CodeReachabilityEnrichmentProvider,
     LocalFilesystemRepoInspector,
@@ -50,6 +53,14 @@ from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
 from wattle_ward_local.subprocess_sandbox import SubprocessSandboxRunner
+from wattle_ward_local.telemetry import (
+    InMemoryMetricsProvider,
+    OTLPConfig,
+    OTLPHTTPMetricsProvider,
+    PrometheusMetricsProvider,
+    StatsDMetricsProvider,
+    StructuredTelemetryProvider,
+)
 
 
 class TestLocalGraphStoreContract(GraphStoreContractSuite):
@@ -222,3 +233,37 @@ class TestLocalEdgeEnforcerContract(EdgeEnforcerContractSuite):
     @pytest.fixture
     def edge_enforcer(self) -> EdgeEnforcer:
         return InMemoryEdgeEnforcer()
+
+
+class TestInMemoryMetricsContract(MetricsProviderContractSuite):
+    @pytest.fixture
+    def metrics_provider(self) -> MetricsProvider:
+        return InMemoryMetricsProvider()
+
+
+class TestPrometheusMetricsContract(MetricsProviderContractSuite):
+    @pytest.fixture
+    def metrics_provider(self) -> MetricsProvider:
+        return PrometheusMetricsProvider()
+
+
+class TestOTLPHTTPMetricsContract(MetricsProviderContractSuite):
+    @pytest.fixture
+    def metrics_provider(self) -> MetricsProvider:
+        transport = httpx.MockTransport(lambda _r: httpx.Response(200, json={}))
+        return OTLPHTTPMetricsProvider(
+            OTLPConfig(endpoint_url="https://otel.local/v1/metrics"),
+            transport=transport,
+        )
+
+
+class TestStatsDMetricsContract(MetricsProviderContractSuite):
+    @pytest.fixture
+    def metrics_provider(self) -> MetricsProvider:
+        return StatsDMetricsProvider(sender=lambda _b: None)
+
+
+class TestStructuredTelemetryContract(TelemetryProviderContractSuite):
+    @pytest.fixture
+    def telemetry_provider(self) -> TelemetryProvider:
+        return StructuredTelemetryProvider(metrics=InMemoryMetricsProvider())

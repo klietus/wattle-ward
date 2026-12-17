@@ -24,9 +24,11 @@ from wattle_ward_core.domain.governance import (
 )
 from wattle_ward_core.domain.nodes.control import ControlNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
+from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.verification import EvidenceBundle
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.security import EdgeEnforcer, EnforcementReceipt, KeyVerifier
+from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.workflows.mitigation import MAX_FALSE_POSITIVE_RATE
 
@@ -42,12 +44,14 @@ class HITLAttestationGate:
         key_verifier: KeyVerifier,
         enforcer: EdgeEnforcer,
         token_ttl_seconds: int = 3600,
+        telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._graph = graph_service
         self._artifacts = artifacts
         self._key_verifier = key_verifier
         self._enforcer = enforcer
         self._ttl = token_ttl_seconds
+        self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     async def request_enforcement_token(
         self,
@@ -205,6 +209,14 @@ class HITLAttestationGate:
             enforced_ctrl,
             mutator=MutatorPrincipal.HITL_ATTESTATION_GATE,
             expected_version=ctrl.version,
+        )
+        self._telemetry.metrics.increment(
+            MetricNames.HITL_ATTESTATIONS_TOTAL,
+            tags={"outcome": "enforced", "signer": token.signer_identity},
+        )
+        self._telemetry.metrics.increment(
+            MetricNames.MITIGATION_ENFORCED_TOTAL,
+            tags={"control_type": saved_ctrl.control_type},
         )
         return saved_ctrl, receipt
 

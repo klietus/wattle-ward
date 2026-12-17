@@ -12,6 +12,7 @@ from wattle_ward_core.domain.ingestion import (
     FeedGateCalibration,
     GateDecision,
 )
+from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.governance.attestation import HITLAttestationGate
 from wattle_ward_core.governance.circuit_breaker import CircuitBreakerMonitor
 from wattle_ward_core.governance.rollback import ZeroAuthRollbackEngine
@@ -26,6 +27,7 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
+from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.inheritance import PRContextInheritanceService
 from wattle_ward_core.services.intake import VulnerabilityIntakeService
@@ -108,11 +110,31 @@ class WattleWardContainer:
         *,
         registry: ProviderRegistry | None = None,
         decision_model_override: CalibratedDecisionModel | None = None,
+        metrics_provider_override: MetricsProvider | None = None,
+        telemetry_override: TelemetryProvider | None = None,
         calibrations: dict[str, FeedGateCalibration] | None = None,
     ) -> None:
         self.settings = settings or WattleWardSettings()
         self.registry = registry or ProviderRegistry()
         cfg = self.settings.to_adapter_config()
+
+        # Resolve telemetry & metrics backend dynamically via entry-point ProviderRegistry
+        self.metrics_provider: MetricsProvider = (
+            metrics_provider_override
+            or self.registry.build_metrics_provider(
+                self.settings.metrics_backend,
+                cfg,
+                adapter_provider_name=self.settings.graph_backend,
+            )
+        )
+        self.telemetry: TelemetryProvider = (
+            telemetry_override
+            or self.registry.build_telemetry_provider(
+                self.settings.graph_backend,
+                cfg,
+                metrics=self.metrics_provider,
+            )
+        )
 
         # Resolve ports dynamically via entry-point ProviderRegistry
         self.graph_store: GraphStore = self.registry.get_adapter_provider(
@@ -166,6 +188,7 @@ class WattleWardContainer:
             graph=self.graph_store,
             ledger=self.ledger_store,
             bus=self.event_bus,
+            telemetry=self.telemetry,
         )
         self.intake_service = VulnerabilityIntakeService(self.graph_service)
         self.inheritance_service = PRContextInheritanceService(self.graph_service)
@@ -178,6 +201,7 @@ class WattleWardContainer:
             ledger=self.ledger_store,
             decision_model=self.decision_model,
             calibrations=calibrations or default_feed_calibrations(),
+            telemetry=self.telemetry,
         )
 
         # Deterministic workflows
@@ -186,12 +210,14 @@ class WattleWardContainer:
             artifacts=self.artifact_store,
             providers=self.enrichment_providers,
             scorer=self.scorer,
+            telemetry=self.telemetry,
         )
         self.verification_workflow = TwoStageVerificationWorkflow(
             graph_service=self.graph_service,
             artifacts=self.artifact_store,
             sandbox_runner=self.sandbox_runner,
             synthesis_agent=self.synthesis_agent,
+            telemetry=self.telemetry,
         )
         self.mitigation_workflow = MitigationSynthesisWorkflow(
             graph_service=self.graph_service,
@@ -200,6 +226,7 @@ class WattleWardContainer:
             defense_agent=self.defense_agent,
             replay_engine=self.replay_engine,
             enforcer=self.edge_enforcer,
+            telemetry=self.telemetry,
         )
         self.remediation_workflow = CodeRemediationWorkflow(
             graph_service=self.graph_service,
@@ -227,13 +254,18 @@ class WattleWardContainer:
             key_verifier=self.key_verifier,
             enforcer=self.edge_enforcer,
             token_ttl_seconds=self.settings.hitl_token_ttl_seconds,
+            telemetry=self.telemetry,
         )
         self.rollback_engine = ZeroAuthRollbackEngine(
             graph_service=self.graph_service,
             artifacts=self.artifact_store,
             enforcer=self.edge_enforcer,
+            telemetry=self.telemetry,
         )
-        self.circuit_breaker = CircuitBreakerMonitor(self.rollback_engine)
+        self.circuit_breaker = CircuitBreakerMonitor(
+            self.rollback_engine,
+            telemetry=self.telemetry,
+        )
 
         # Scoped deterministic watchers
         self.github_watcher = GitHubPRWatcher(self.graph_service, self.inheritance_service)
@@ -264,10 +296,22 @@ class WattleWardContainer:
 
     async def close(self) -> None:
         if self._started:
+            self.telemetry.flush()
+            self.telemetry.close()
             await self.gate_state_store.close()
             await self.ledger_store.close()
             await self.graph_store.close()
             self._started = False
+
+    def get_telemetry_snapshot(self, *, span_limit: int = 50) -> dict[str, Any]:
+        """Return structured metrics snapshot and recent instrumentation spans."""
+        snap = self.metrics_provider.snapshot()
+        spans = self.telemetry.recent_spans(limit=span_limit)
+        return {
+            "telemetry_provider": self.telemetry.provider_id,
+            "metrics": snap.model_dump(mode="json"),
+            "recent_spans": [s.model_dump(mode="json") for s in spans],
+        }
 
     async def __aenter__(self) -> WattleWardContainer:
         await self.start()
@@ -353,6 +397,10 @@ class WattleWardContainer:
             in_use = True
             verdict = ReachabilityVerdict.REACHABLE
 
+        self.telemetry.metrics.increment(
+            MetricNames.REACHABILITY_QUERIES_TOTAL,
+            tags={"verdict": verdict.value, "in_use": str(in_use).lower()},
+        )
         return {
             "package_name": package_name,
             "scanned_repos": repos,

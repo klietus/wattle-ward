@@ -20,6 +20,7 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
+from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 
 from wattle_ward_local.code_reachability import (
     CodeReachabilityEnrichmentProvider,
@@ -50,6 +51,15 @@ from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
 from wattle_ward_local.sqlite_store import SharedSQLiteDatabase
 from wattle_ward_local.subprocess_sandbox import SubprocessSandboxRunner
+from wattle_ward_local.telemetry import (
+    InMemoryMetricsProvider,
+    OTLPConfig,
+    OTLPHTTPMetricsProvider,
+    PrometheusMetricsProvider,
+    StatsDConfig,
+    StatsDMetricsProvider,
+    StructuredTelemetryProvider,
+)
 
 
 class LocalAdapterProvider:
@@ -166,6 +176,41 @@ class LocalAdapterProvider:
             CodeReachabilityEnrichmentProvider(inspector=self.build_repo_inspector(config)),
             GraphContextEnrichmentProvider(),
         ]
+
+    def build_metrics_provider(
+        self, config: dict[str, Any], *, backend: str | None = None
+    ) -> MetricsProvider:
+        selected = (backend or str(config.get("metrics_backend", "local"))).lower()
+        if selected == "prometheus":
+            return PrometheusMetricsProvider()
+        if selected == "otlp":
+            otlp_cfg = OTLPConfig(
+                endpoint_url=str(config.get("otlp_endpoint", "http://127.0.0.1:4318/v1/metrics")),
+                service_name=str(config.get("telemetry_service_name", "wattle-ward")),
+                api_key=config.get("otlp_api_key"),
+                timeout_s=float(config.get("otlp_timeout_s", 3.0)),
+            )
+            return OTLPHTTPMetricsProvider(otlp_cfg)
+        if selected == "statsd":
+            statsd_cfg = StatsDConfig(
+                host=str(config.get("statsd_host", "127.0.0.1")),
+                port=int(config.get("statsd_port", 8125)),
+                prefix=str(config.get("statsd_prefix", "wattle_ward")),
+            )
+            return StatsDMetricsProvider(statsd_cfg)
+        return InMemoryMetricsProvider(provider_id="local")
+
+    def build_telemetry_provider(
+        self,
+        config: dict[str, Any],
+        *,
+        metrics: MetricsProvider | None = None,
+    ) -> TelemetryProvider:
+        return StructuredTelemetryProvider(
+            metrics=metrics or self.build_metrics_provider(config),
+            service_name=str(config.get("telemetry_service_name", "wattle-ward")),
+            emit_json_logs=bool(config.get("structured_logs", False)),
+        )
 
     def create_demo_signer(self, signer_identity: str) -> Any:
         from wattle_ward_local.ed25519_keys import generate_ed25519_keypair

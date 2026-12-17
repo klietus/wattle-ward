@@ -19,6 +19,7 @@ from wattle_ward_core.domain.errors import (
 from wattle_ward_core.domain.nodes.control import ControlNode
 from wattle_ward_core.domain.nodes.oracle import OracleNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
+from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.verification import (
     EvidenceBundle,
     OracleSpec,
@@ -28,6 +29,7 @@ from wattle_ward_core.domain.verification import (
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.execution import DefenseAgent, SandboxRunner, TrafficReplayEngine
 from wattle_ward_core.ports.security import EdgeEnforcer
+from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.oracle_evaluator import DeterministicOracleEvaluator
 
@@ -56,6 +58,7 @@ class MitigationSynthesisWorkflow:
         replay_engine: TrafficReplayEngine,
         enforcer: EdgeEnforcer,
         oracle_evaluator: DeterministicOracleEvaluator | None = None,
+        telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._graph = graph_service
         self._artifacts = artifacts
@@ -64,6 +67,7 @@ class MitigationSynthesisWorkflow:
         self._replay = replay_engine
         self._enforcer = enforcer
         self._evaluator = oracle_evaluator or DeterministicOracleEvaluator()
+        self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     async def synthesize_and_shadow(
         self,
@@ -194,6 +198,10 @@ class MitigationSynthesisWorkflow:
                 telemetry=shadow_telemetry,
             )
 
+        self._telemetry.metrics.increment(
+            MetricNames.MITIGATION_SHADOW_TOTAL,
+            tags={"control_type": saved_shadow.control_type},
+        )
         return MitigationOutcome(
             control=saved_shadow,
             replay_result=replay_result,

@@ -17,6 +17,10 @@ from wattle_ward_contracts.security_contract import (
     EdgeEnforcerContractSuite,
     KeyVerifierContractSuite,
 )
+from wattle_ward_contracts.telemetry_contract import (
+    MetricsProviderContractSuite,
+    TelemetryProviderContractSuite,
+)
 
 __all__ = [
     "ArtifactStoreContractSuite",
@@ -28,6 +32,8 @@ __all__ = [
     "GraphStoreContractSuite",
     "KeyVerifierContractSuite",
     "LedgerStoreContractSuite",
+    "MetricsProviderContractSuite",
     "RepoInspectorContractSuite",
     "SandboxRunnerContractSuite",
+    "TelemetryProviderContractSuite",
 ]

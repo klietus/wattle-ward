@@ -1,9 +1,11 @@
-"""FastMCP server with --mode readonly (Sec 6 developer queries) and --mode full (all 12 tools)."""
+"""FastMCP server with --mode readonly (developer & telemetry queries) and --mode full (all 14 tools)."""
 
 from __future__ import annotations
 
+import time
+from collections.abc import Awaitable
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from mcp.server.mcpserver import MCPServer
 from wattle_ward_core.domain.enums import (
@@ -14,8 +16,11 @@ from wattle_ward_core.domain.enums import (
 from wattle_ward_core.domain.governance import HITLAttestationToken
 from wattle_ward_core.domain.nodes.control import ControlNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
+from wattle_ward_core.domain.telemetry import MetricNames
 
 from wattle_ward_runtime.container import WattleWardContainer
+
+T = TypeVar("T")
 
 
 def build_mcp_server(
@@ -25,6 +30,27 @@ def build_mcp_server(
 ) -> MCPServer:
     """Construct the official MCP server bound to a WattleWardContainer."""
     mcp = MCPServer("wattle-ward")
+
+    async def _instrument(tool_name: str, coro: Awaitable[T]) -> T:
+        t0 = time.perf_counter()
+        outcome = "ok"
+        with container.telemetry.start_span("mcp.tool", attributes={"tool": tool_name}):
+            try:
+                return await coro
+            except Exception:
+                outcome = "error"
+                raise
+            finally:
+                duration_ms = (time.perf_counter() - t0) * 1000.0
+                container.telemetry.metrics.increment(
+                    MetricNames.MCP_TOOL_CALLS_TOTAL,
+                    tags={"tool": tool_name, "outcome": outcome},
+                )
+                container.telemetry.metrics.observe_histogram(
+                    MetricNames.MCP_TOOL_DURATION_MS,
+                    duration_ms,
+                    tags={"tool": tool_name},
+                )
 
     # ------------------------------------------------------------------
     # Read-Only Developer & Audit Tools (enabled in both readonly & full)
@@ -136,11 +162,23 @@ def build_mcp_server(
         symbols: list[str] | None = None,
     ) -> dict[str, Any]:
         """Answer 'which repos have this dependency?' and 'is this in use?' via AST/manifest scan."""
-        return await container.check_dependency_reachability(
-            package_name=package_name,
-            ecosystem=ecosystem,
-            symbols=symbols,
+        return await _instrument(
+            "check_dependency_reachability",
+            container.check_dependency_reachability(
+                package_name=package_name,
+                ecosystem=ecosystem,
+                symbols=symbols,
+            ),
         )
+
+    @mcp.tool()
+    async def get_telemetry_snapshot(span_limit: int = 25) -> dict[str, Any]:
+        """Return live metrics snapshot (counters, gauges, latency histograms) and recent spans."""
+
+        async def _run() -> dict[str, Any]:
+            return container.get_telemetry_snapshot(span_limit=max(0, min(span_limit, 200)))
+
+        return await _instrument("get_telemetry_snapshot", _run())
 
     # ------------------------------------------------------------------
     # Full AppSec Operational & Governance Tools (ONLY in --mode full)

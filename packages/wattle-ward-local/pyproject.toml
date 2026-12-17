@@ -23,5 +23,11 @@ osv_live = "wattle_ward_local.osv_enrichment:OSVLiveEnrichmentProvider"
 code_reachability = "wattle_ward_local.code_reachability:CodeReachabilityEnrichmentProvider"
 graph_context = "wattle_ward_local.enrichment_providers:GraphContextEnrichmentProvider"
 
+[project.entry-points."wattle_ward.metrics_providers"]
+local = "wattle_ward_local.telemetry:InMemoryMetricsProvider"
+prometheus = "wattle_ward_local.telemetry:PrometheusMetricsProvider"
+otlp = "wattle_ward_local.telemetry:OTLPHTTPMetricsProvider"
+statsd = "wattle_ward_local.telemetry:StatsDMetricsProvider"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/wattle_ward_local"]

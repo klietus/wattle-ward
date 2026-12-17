@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
 import uuid6
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict
 from wattle_ward_core.domain.errors import (
     NodeNotFoundError,
@@ -15,6 +17,7 @@ from wattle_ward_core.domain.errors import (
     WebhookSignatureError,
 )
 from wattle_ward_core.domain.ingestion import FeedEventEnvelope
+from wattle_ward_core.domain.telemetry import MetricNames
 
 from wattle_ward_runtime.api.auth import verify_webhook_signature
 from wattle_ward_runtime.config import WattleWardSettings
@@ -58,6 +61,43 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.container = active_container
+
+    @app.middleware("http")
+    async def telemetry_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        t0 = time.perf_counter()
+        method = request.method
+        raw_path = request.url.path
+        with active_container.telemetry.start_span(
+            "http.request",
+            attributes={"http.method": method, "http.path": raw_path},
+        ) as span:
+            status_code = 500
+            try:
+                response = await call_next(request)
+                status_code = response.status_code
+                return response
+            finally:
+                duration_ms = (time.perf_counter() - t0) * 1000.0
+                route = request.scope.get("route")
+                route_path = getattr(route, "path", raw_path)
+                span.set_attribute("http.route", route_path)
+                span.set_attribute("http.status_code", status_code)
+                active_container.telemetry.metrics.increment(
+                    MetricNames.HTTP_REQUESTS_TOTAL,
+                    tags={
+                        "method": method,
+                        "path": str(route_path),
+                        "status_code": str(status_code),
+                    },
+                )
+                active_container.telemetry.metrics.observe_histogram(
+                    MetricNames.HTTP_REQUEST_DURATION_MS,
+                    duration_ms,
+                    tags={"method": method, "path": str(route_path)},
+                )
 
     async def _ingest_webhook(
         request: Request,
@@ -117,8 +157,20 @@ def create_app(
             "status": "ready",
             "env": active_container.settings.env,
             "decision_model": active_container.decision_model.model_id,
+            "metrics_backend": active_container.metrics_provider.provider_id,
             "enrichment_providers": [p.provider_id for p in active_container.enrichment_providers],
         }
+
+    @app.get("/metrics")
+    async def prometheus_metrics() -> PlainTextResponse:
+        return PlainTextResponse(
+            content=active_container.metrics_provider.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    @app.get("/telemetry/snapshot")
+    async def telemetry_snapshot(limit: int = 50) -> dict[str, Any]:
+        return active_container.get_telemetry_snapshot(span_limit=max(0, min(limit, 500)))
 
     @app.post("/webhooks/findings")
     async def webhook_findings(request: Request) -> dict[str, Any]:

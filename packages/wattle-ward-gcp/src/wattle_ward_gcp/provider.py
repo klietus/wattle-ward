@@ -11,7 +11,9 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
+from wattle_ward_core.ports.telemetry import MetricsProvider
 
+from wattle_ward_gcp.cloud_monitoring_metrics import CloudMonitoringMetricsProvider
 from wattle_ward_gcp.config import GCPAdapterConfig
 from wattle_ward_gcp.firestore_ledger import FirestoreGateStateStore, FirestoreLedgerStore
 from wattle_ward_gcp.gcs_cas import GCSWormArtifactStore
@@ -56,3 +58,6 @@ class GCPAdapterProvider:
 
     def build_edge_enforcer(self, config: dict[str, Any]) -> EdgeEnforcer:
         return CloudArmorEnforcer(self._cfg(config))
+
+    def build_metrics_provider(self, config: dict[str, Any]) -> MetricsProvider:
+        return CloudMonitoringMetricsProvider(self._cfg(config))

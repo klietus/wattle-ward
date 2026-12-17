@@ -1,6 +1,6 @@
 # Providers & Adapters Guide
 
-Wattle Ward isolates every infrastructure, execution, model, and research dependency behind **14 focused Python `Protocol` interfaces** (`packages/wattle-ward-core/src/wattle_ward_core/ports/`).
+Wattle Ward isolates every infrastructure, execution, observability, model, and research dependency behind **17 focused Python `Protocol` interfaces** (`packages/wattle-ward-core/src/wattle_ward_core/ports/`).
 
 ---
 
@@ -23,6 +23,8 @@ Wattle Ward isolates every infrastructure, execution, model, and research depend
 | **Validation** | `TrafficReplayEngine` | `LocalTrafficReplayEngine` | Streaming replay adapter | Streaming replay adapter |
 | **Security** | `KeyVerifier` | `LocalEd25519KeyVerifier` (`cryptography`) | `AWSKMSKeyVerifier` | `CloudKMSKeyVerifier` |
 | **Security** | `EdgeEnforcer` | `InMemoryEdgeEnforcer` | `AWSWAFEnvoyEnforcer` | `CloudArmorEnforcer` |
+| **Observability** | `MetricsProvider` | `InMemoryMetricsProvider` (`local`), `PrometheusMetricsProvider` (`prometheus`), `OTLPHTTPMetricsProvider` (`otlp`), `StatsDMetricsProvider` (`statsd`) | `CloudWatchMetricsProvider` (`aws_cloudwatch`) | `CloudMonitoringMetricsProvider` (`gcp_monitoring`) |
+| **Observability** | `TelemetryProvider` | `StructuredTelemetryProvider` (nested `contextvars` spans + redacted JSON logs) | Composes with any `MetricsProvider` | Composes with any `MetricsProvider` |
 
 ---
 
@@ -157,7 +159,27 @@ In a **SaaS deployment**, Wattle Ward does not host the customer's application i
 
 ---
 
-## 5. What You Need to Move From Local Simulation to Real Live Execution
+## 5. Telemetry, Instrumentation & Pluggable Metrics Providers (`MetricsProvider` / `TelemetryProvider`)
+
+All core services, calibrated feed gates, workflows, governance engines, HTTP endpoints, and MCP tools emit canonical `wattle_ward.*` metrics (`wattle_ward_core.domain.telemetry.MetricNames`) and nested spans via `TelemetryProvider`:
+
+- **Built-in Metrics Providers** (`[project.entry-points."wattle_ward.metrics_providers"]`):
+  - `local` (`InMemoryMetricsProvider`) & `prometheus` (`PrometheusMetricsProvider`): Thread-safe counters, gauges, bounded quantile histograms (`p50`/`p95`/`p99`), and native Prometheus/OpenMetrics text exposition served at `GET /metrics`.
+  - `otlp` (`OTLPHTTPMetricsProvider`): Exports OpenTelemetry OTLP/HTTP JSON (`resourceMetrics`) to `WATTLE_OTLP_ENDPOINT` (OTel Collector, Grafana Cloud, Datadog, Honeycomb) with fail-safe error handling so collector outages never block control-plane operations or `<100ms` emergency rollbacks.
+  - `statsd` (`StatsDMetricsProvider`): Emits DogStatsD/StatsD UDP datagrams (`|c`, `|g`, `|ms` with `#tag:value`) while keeping local `/metrics` and `/telemetry/snapshot` views intact.
+  - `aws_cloudwatch` (`CloudWatchMetricsProvider`) & `gcp_monitoring` (`CloudMonitoringMetricsProvider`): Typed cloud option stubs ready for `boto3` CloudWatch `PutMetricData` / `google-cloud-monitoring` `CreateTimeSeries`.
+- **Canonical Instrumented Signals**:
+  - **Feed Gate**: `wattle_ward.gate.events_total`, `wattle_ward.gate.decision_duration_ms`, `wattle_ward.gate.model_fallback_total`
+  - **Symbolic Graph**: `wattle_ward.graph.mutations_total`, `wattle_ward.graph.conflicts_total`, `wattle_ward.graph.mutation_duration_ms`
+  - **Enrichment & Reachability**: `wattle_ward.enrichment.runs_total`, `wattle_ward.enrichment.duration_ms`, `wattle_ward.enrichment.provider_duration_ms`, `wattle_ward.reachability.queries_total`
+  - **Verification, Mitigation & HITL**: `wattle_ward.verification.runs_total`, `wattle_ward.verification.duration_ms`, `wattle_ward.mitigation.shadow_total`, `wattle_ward.mitigation.enforced_total`, `wattle_ward.hitl.attestations_total`
+  - **Zero-Auth Rollback (`<100ms` SLO) & Circuit Breaker**: `wattle_ward.rollback.executions_total`, `wattle_ward.rollback.duration_ms`, `wattle_ward.rollback.slo_breach_total`, `wattle_ward.rollback.anomaly_total`, `wattle_ward.circuit_breaker.samples_total`, `wattle_ward.circuit_breaker.trips_total`
+  - **HTTP API & MCP**: `wattle_ward.http.requests_total`, `wattle_ward.http.request_duration_ms`, `wattle_ward.mcp.tool_calls_total`, `wattle_ward.mcp.tool_duration_ms`
+- **Secret Hygiene**: `StructuredTelemetryProvider` automatically redacts sensitive span attributes and JSON log fields (`secret`, `token`, `api_key`, `password`, `private_key`, `authorization`).
+
+---
+
+## 6. What You Need to Move From Local Simulation to Real Live Execution
 
 Seven ports are already real locally (`SQLiteGraphStore`, `SQLiteLedgerStore`, `LocalCASArtifactStore`, `SQLiteGateStateStore`, `InMemoryAsyncEventBus`, `LocalEd25519KeyVerifier`, `JevHTTPDecisionModel`). To move the remaining 7 simulated ports to real execution requires **4 concrete provider integrations**:
 
@@ -168,7 +190,7 @@ Seven ports are already real locally (`SQLiteGraphStore`, `SQLiteLedgerStore`, `
 
 ---
 
-## 6. Writing & Contract-Testing a Custom Provider
+## 7. Writing & Contract-Testing a Custom Provider
 
 1. Create a Python package depending **only** on `wattle-ward-core` (plus your provider SDK).
 2. Implement the target `Protocol` interface(s) and a provider factory class.
@@ -179,6 +201,9 @@ Seven ports are already real locally (`SQLiteGraphStore`, `SQLiteLedgerStore`, `
 
    [project.entry-points."wattle_ward.enrichment_providers"]
    osv_live = "my_pkg.osv:OSVEnrichmentProvider"
+
+   [project.entry-points."wattle_ward.metrics_providers"]
+   datadog_custom = "my_pkg.metrics:DatadogMetricsProvider"
    ```
 4. **Mandatory Contract Verification**: Subclass the matching contract suite from `wattle-ward-contracts` and verify 100% pass:
    ```python
@@ -188,7 +213,9 @@ Seven ports are already real locally (`SQLiteGraphStore`, `SQLiteLedgerStore`, `
        CalibratedDecisionModelContractSuite,
        EnrichmentProviderContractSuite,
        GraphStoreContractSuite,
+       MetricsProviderContractSuite,
        SandboxRunnerContractSuite,
+       TelemetryProviderContractSuite,
    )
 
    class TestMySandboxRunner(SandboxRunnerContractSuite):

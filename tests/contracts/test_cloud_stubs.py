@@ -29,6 +29,7 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
+from wattle_ward_core.ports.telemetry import MetricsProvider
 from wattle_ward_gcp.config import GCPAdapterConfig
 from wattle_ward_gcp.provider import GCPAdapterProvider
 from wattle_ward_local.enrichment_providers import AgenticCVEResearchProvider
@@ -41,6 +42,10 @@ def test_entry_point_discovery_finds_local_aws_gcp() -> None:
     assert {"local", "aws", "gcp"}.issubset(set(providers))
     enrichment_names = reg.list_enrichment_providers()
     assert {"cve_research", "graph_context"}.issubset(set(enrichment_names))
+    metrics_names = reg.list_metrics_providers()
+    assert {"local", "prometheus", "otlp", "statsd", "aws_cloudwatch", "gcp_monitoring"}.issubset(
+        set(metrics_names)
+    )
 
 
 async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapterProvider) -> None:
@@ -53,6 +58,7 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
     sandbox = provider.build_sandbox_runner(cfg)
     keys = provider.build_key_verifier(cfg)
     enforcer = provider.build_edge_enforcer(cfg)
+    metrics = provider.build_metrics_provider(cfg)
 
     assert isinstance(graph, GraphStore)
     assert isinstance(ledger, LedgerStore)
@@ -62,6 +68,7 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
     assert isinstance(sandbox, SandboxRunner)
     assert isinstance(keys, KeyVerifier)
     assert isinstance(enforcer, EdgeEnforcer)
+    assert isinstance(metrics, MetricsProvider)
 
     env_node = EnvironmentNode(node_id="env:1", name="prod")
     edge = GraphEdge(edge_id="e1", edge_type=EdgeType.HOSTS, source_id="env:1", target_id="svc:1")
@@ -184,6 +191,20 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
         keys.verify_signature(
             signer_identity="sec@x", key_id="k1", message=b"m", signature_hex="aa"
         )
+
+    with pytest.raises(AdapterNotConfiguredError):
+        metrics.increment("m.count", 1.0)
+    with pytest.raises(AdapterNotConfiguredError):
+        metrics.gauge("m.gauge", 1.0)
+    with pytest.raises(AdapterNotConfiguredError):
+        metrics.observe_histogram("m.hist", 1.0)
+    with pytest.raises(AdapterNotConfiguredError):
+        metrics.snapshot()
+    with pytest.raises(AdapterNotConfiguredError):
+        metrics.render_prometheus()
+    with pytest.raises(AdapterNotConfiguredError):
+        metrics.flush()
+    metrics.close()
 
 
 async def test_aws_option_a_stubs_and_config() -> None:

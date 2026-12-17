@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import time
 from dataclasses import dataclass
 
 from wattle_ward_core.domain.enums import (
@@ -13,9 +14,11 @@ from wattle_ward_core.domain.enums import (
 )
 from wattle_ward_core.domain.nodes.oracle import OracleNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
+from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.verification import ReportResultPayload, ReportValidationPayload
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.execution import SandboxRunner, SynthesisAgent
+from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.oracle_evaluator import DeterministicOracleEvaluator
 
@@ -45,14 +48,36 @@ class TwoStageVerificationWorkflow:
         sandbox_runner: SandboxRunner,
         synthesis_agent: SynthesisAgent,
         oracle_evaluator: DeterministicOracleEvaluator | None = None,
+        telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._graph = graph_service
         self._artifacts = artifacts
         self._runner = sandbox_runner
         self._agent = synthesis_agent
         self._evaluator = oracle_evaluator or DeterministicOracleEvaluator()
+        self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     async def execute(self, vuln_id: str) -> VerificationOutcome:
+        t0 = time.perf_counter()
+        with self._telemetry.start_span(
+            "verification.two_stage", attributes={"vuln_id": vuln_id}
+        ) as span:
+            outcome = await self._execute_inner(vuln_id)
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            status = outcome.vulnerability.repro_status.value
+            span.set_attribute("repro_status", status)
+            self._telemetry.metrics.increment(
+                MetricNames.VERIFICATION_RUNS_TOTAL,
+                tags={"repro_status": status},
+            )
+            self._telemetry.metrics.observe_histogram(
+                MetricNames.VERIFICATION_DURATION_MS,
+                duration_ms,
+                tags={"repro_status": status},
+            )
+            return outcome
+
+    async def _execute_inner(self, vuln_id: str) -> VerificationOutcome:
         raw = await self._graph.require_node(vuln_id)
         if not isinstance(raw, VulnerabilityNode):
             raise TypeError(f"Expected VulnerabilityNode for '{vuln_id}'")

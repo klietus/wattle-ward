@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,8 +18,10 @@ from wattle_ward_core.domain.ingestion import (
     GateDecision,
     GateMetricsSnapshot,
 )
+from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 
 
 class FeedDecisionGateEngine:
@@ -31,11 +34,13 @@ class FeedDecisionGateEngine:
         ledger: LedgerStore,
         decision_model: CalibratedDecisionModel,
         calibrations: dict[str, FeedGateCalibration] | None = None,
+        telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._gate_state = gate_state
         self._ledger = ledger
         self._decision_model = decision_model
         self._calibrations: dict[str, FeedGateCalibration] = dict(calibrations or {})
+        self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     def register_calibration(self, calibration: FeedGateCalibration) -> None:
         self._calibrations[calibration.feed_id] = calibration
@@ -52,6 +57,34 @@ class FeedDecisionGateEngine:
         now: datetime | None = None,
     ) -> GateDecision:
         """Evaluate an incoming feed event through Validation, Dedup, Debounce, and Calibrated Routing."""
+        t0 = time.perf_counter()
+        with self._telemetry.start_span(
+            "gate.ingest",
+            attributes={
+                "feed_id": envelope.feed_id,
+                "entity_key": envelope.entity_key,
+            },
+        ) as span:
+            decision = await self._ingest_inner(envelope, now=now)
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            span.set_attribute("action", decision.action.value)
+            self._telemetry.metrics.increment(
+                MetricNames.GATE_EVENTS_TOTAL,
+                tags={"feed_id": decision.feed_id, "action": decision.action.value},
+            )
+            self._telemetry.metrics.observe_histogram(
+                MetricNames.GATE_DECISION_DURATION_MS,
+                duration_ms,
+                tags={"feed_id": decision.feed_id, "action": decision.action.value},
+            )
+            return decision
+
+    async def _ingest_inner(
+        self,
+        envelope: FeedEventEnvelope,
+        *,
+        now: datetime | None = None,
+    ) -> GateDecision:
         current_time = now or datetime.now(UTC)
         cal = self.get_calibration(envelope.feed_id)
         await self._gate_state.increment_metric(cal.feed_id, "total")
@@ -269,6 +302,10 @@ class FeedDecisionGateEngine:
             model_output = await self._decision_model.decide(request)
         except (DecisionModelError, TimeoutError, Exception) as exc:
             await self._gate_state.increment_metric(feed_id, "model_fallback_count")
+            self._telemetry.metrics.increment(
+                MetricNames.GATE_MODEL_FALLBACK_TOTAL,
+                tags={"feed_id": feed_id, "reason": "model_error"},
+            )
             action = GateAction.ESCALATE if safety_bypass else cal.fallback_action
             routes = list(cal.default_route_targets)
             override_reason = f"model_error_failsafe:{type(exc).__name__}"
@@ -294,6 +331,10 @@ class FeedDecisionGateEngine:
                 override_reason = f"drop_blocked_confidence_{model_output.confidence:.3f}_below_{cal.allow_drop_below:.3f}"
             elif model_output.confidence < cal.confidence_floor:
                 await self._gate_state.increment_metric(feed_id, "model_fallback_count")
+                self._telemetry.metrics.increment(
+                    MetricNames.GATE_MODEL_FALLBACK_TOTAL,
+                    tags={"feed_id": feed_id, "reason": "low_confidence"},
+                )
                 action = GateAction.ESCALATE if safety_bypass else cal.fallback_action
                 routes = list(cal.default_route_targets)
                 override_reason = f"low_confidence_failsafe_{model_output.confidence:.3f}_below_{cal.confidence_floor:.3f}"

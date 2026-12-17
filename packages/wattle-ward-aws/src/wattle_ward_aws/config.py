@@ -21,3 +21,4 @@ class AWSAdapterConfig(BaseModel):
     step_functions_arn: str = ""
     kms_key_id: str = "alias/wattle-ward-hitl-verifier"
     waf_web_acl_arn: str = ""
+    cloudwatch_namespace: str = "WattleWard"

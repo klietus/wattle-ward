@@ -20,3 +20,4 @@ class GCPAdapterConfig(BaseModel):
     gce_sandbox_pool: str = "wattle-ward-gvisor-pool"
     cloud_kms_keyring: str = "wattle-ward-hitl-keyring"
     cloud_armor_policy: str = "wattle-ward-edge-policy"
+    monitoring_metric_prefix: str = "custom.googleapis.com/wattle_ward"

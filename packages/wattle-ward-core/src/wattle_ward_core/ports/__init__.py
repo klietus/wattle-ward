@@ -21,6 +21,13 @@ from wattle_ward_core.ports.security import (
     EnforcementReceipt,
     KeyVerifier,
 )
+from wattle_ward_core.ports.telemetry import (
+    MetricsProvider,
+    NoopMetricsProvider,
+    NoopTelemetryProvider,
+    SpanScope,
+    TelemetryProvider,
+)
 
 __all__ = [
     "ArtifactStore",
@@ -36,12 +43,17 @@ __all__ = [
     "GraphStore",
     "KeyVerifier",
     "LedgerStore",
+    "MetricsProvider",
+    "NoopMetricsProvider",
+    "NoopTelemetryProvider",
     "RemediationAgent",
     "RepoInspector",
     "SandboxExecutionResult",
     "SandboxHandle",
     "SandboxRunner",
+    "SpanScope",
     "SynthesisAgent",
+    "TelemetryProvider",
     "TrafficReplayEngine",
     "TraversalResult",
     "WorkflowSubscription",

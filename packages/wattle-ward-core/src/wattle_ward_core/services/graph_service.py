@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 from wattle_ward_core.domain.canonical import VOLATILE_NODE_FIELDS
 from wattle_ward_core.domain.edges import GraphEdge, validate_edge_topology
 from wattle_ward_core.domain.enums import EdgeType, MutatorPrincipal, NodeType
-from wattle_ward_core.domain.errors import NodeNotFoundError
+from wattle_ward_core.domain.errors import ConcurrencyConflictError, NodeNotFoundError
 from wattle_ward_core.domain.events import CanonicalVulnerabilityRecord, StateChangeEvent
 from wattle_ward_core.domain.mutation_matrix import MutationPolicy
 from wattle_ward_core.domain.nodes.base import BaseNode, compute_state_version_hash
@@ -16,9 +17,11 @@ from wattle_ward_core.domain.nodes.control import ControlNode
 from wattle_ward_core.domain.nodes.oracle import OracleNode
 from wattle_ward_core.domain.nodes.service import ServiceNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
+from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.graph import GraphStore, TraversalResult
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 
 NodeT = TypeVar("NodeT", bound=BaseNode)
 
@@ -33,11 +36,13 @@ class SymbolicGraphService:
         ledger: LedgerStore,
         bus: EventBus,
         policy: MutationPolicy | None = None,
+        telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._graph = graph
         self._ledger = ledger
         self._bus = bus
         self._policy = policy or MutationPolicy()
+        self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     @property
     def graph(self) -> GraphStore:
@@ -57,66 +62,98 @@ class SymbolicGraphService:
         hop_count: int = 0,
     ) -> tuple[NodeT, StateChangeEvent]:
         """Validate MutationPolicy, persist with optimistic version check, append outbox, publish."""
-        existing = await self._graph.get_node(node.node_id)
-        changed_fields = self._policy.validate(
-            mutator=mutator,
-            existing=existing,
-            candidate=node,
-        )
+        t0 = time.perf_counter()
+        with self._telemetry.start_span(
+            "graph.commit_node",
+            attributes={
+                "node_id": node.node_id,
+                "node_type": node.node_type.value,
+                "mutator": mutator.value,
+            },
+        ) as span:
+            existing = await self._graph.get_node(node.node_id)
+            changed_fields = self._policy.validate(
+                mutator=mutator,
+                existing=existing,
+                candidate=node,
+            )
 
-        now = datetime.now(UTC)
-        next_version = 1 if existing is None else existing.version + 1
-        created_at = existing.created_at if existing is not None else node.created_at
-        new_hash = compute_state_version_hash(node)
-        stamped: Any = node.model_copy(
-            update={
-                "version": next_version,
-                "state_version_hash": new_hash,
-                "created_at": created_at,
-                "updated_at": now,
+            now = datetime.now(UTC)
+            next_version = 1 if existing is None else existing.version + 1
+            created_at = existing.created_at if existing is not None else node.created_at
+            new_hash = compute_state_version_hash(node)
+            stamped: Any = node.model_copy(
+                update={
+                    "version": next_version,
+                    "state_version_hash": new_hash,
+                    "created_at": created_at,
+                    "updated_at": now,
+                }
+            )
+
+            check_version = expected_version
+            if check_version is None and existing is not None:
+                check_version = existing.version
+
+            try:
+                saved = await self._graph.upsert_node(stamped, expected_version=check_version)
+            except ConcurrencyConflictError:
+                self._telemetry.metrics.increment(
+                    MetricNames.GRAPH_CONFLICTS_TOTAL,
+                    tags={"node_type": node.node_type.value, "mutator": mutator.value},
+                )
+                raise
+
+            old_state = (
+                existing.model_dump(mode="json", exclude=set(VOLATILE_NODE_FIELDS))
+                if existing is not None
+                else {}
+            )
+            new_state = saved.model_dump(mode="json", exclude=set(VOLATILE_NODE_FIELDS))
+
+            operation = "create" if existing is None else "update"
+            event_kwargs: dict[str, Any] = {
+                "node_id": saved.node_id,
+                "node_type": saved.node_type,
+                "mutator": mutator,
+                "operation": operation,
+                "changed_fields": changed_fields,
+                "old_state": old_state,
+                "new_state": new_state,
+                "state_version_hash": saved.state_version_hash,
+                "hop_count": hop_count,
+                "published": False,
             }
-        )
+            if correlation_id is not None:
+                event_kwargs["correlation_id"] = correlation_id
+            event = StateChangeEvent(**event_kwargs)
 
-        check_version = expected_version
-        if check_version is None and existing is not None:
-            check_version = existing.version
+            # Transactional outbox ordering: commit durable ledger record first, then publish.
+            await self._ledger.append_event(event)
+            try:
+                await self._bus.publish(event)
+                await self._ledger.mark_event_published(event.event_id)
+                event = event.model_copy(update={"published": True})
+            except Exception:
+                # Event stays durably persisted with published=False for outbox replay sweep.
+                pass
 
-        saved = await self._graph.upsert_node(stamped, expected_version=check_version)
-
-        old_state = (
-            existing.model_dump(mode="json", exclude=set(VOLATILE_NODE_FIELDS))
-            if existing is not None
-            else {}
-        )
-        new_state = saved.model_dump(mode="json", exclude=set(VOLATILE_NODE_FIELDS))
-
-        event_kwargs: dict[str, Any] = {
-            "node_id": saved.node_id,
-            "node_type": saved.node_type,
-            "mutator": mutator,
-            "operation": "create" if existing is None else "update",
-            "changed_fields": changed_fields,
-            "old_state": old_state,
-            "new_state": new_state,
-            "state_version_hash": saved.state_version_hash,
-            "hop_count": hop_count,
-            "published": False,
-        }
-        if correlation_id is not None:
-            event_kwargs["correlation_id"] = correlation_id
-        event = StateChangeEvent(**event_kwargs)
-
-        # Transactional outbox ordering: commit durable ledger record first, then publish.
-        await self._ledger.append_event(event)
-        try:
-            await self._bus.publish(event)
-            await self._ledger.mark_event_published(event.event_id)
-            event = event.model_copy(update={"published": True})
-        except Exception:
-            # Event stays durably persisted with published=False for outbox replay sweep.
-            pass
-
-        return saved, event  # type: ignore[return-value]
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            span.set_attribute("operation", operation)
+            self._telemetry.metrics.increment(
+                MetricNames.GRAPH_MUTATIONS_TOTAL,
+                tags={
+                    "node_type": saved.node_type.value,
+                    "mutator": mutator.value,
+                    "operation": operation,
+                },
+            )
+            self._telemetry.metrics.observe_histogram(
+                MetricNames.GRAPH_MUTATION_DURATION_MS,
+                duration_ms,
+                tags={"node_type": saved.node_type.value},
+            )
+            return saved, event  # type: ignore[return-value]
 
     async def commit_edge(
         self,

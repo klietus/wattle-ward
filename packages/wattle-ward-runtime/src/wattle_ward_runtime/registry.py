@@ -19,9 +19,15 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
+from wattle_ward_core.ports.telemetry import (
+    MetricsProvider,
+    NoopTelemetryProvider,
+    TelemetryProvider,
+)
 
 ADAPTER_ENTRY_POINT_GROUP = "wattle_ward.adapters"
 ENRICHMENT_ENTRY_POINT_GROUP = "wattle_ward.enrichment_providers"
+METRICS_ENTRY_POINT_GROUP = "wattle_ward.metrics_providers"
 
 
 @runtime_checkable
@@ -46,6 +52,7 @@ class ProviderRegistry:
     def __init__(self, *, autodiscover: bool = True) -> None:
         self._adapters: dict[str, Any] = {}
         self._enrichment_factories: dict[str, Any] = {}
+        self._metrics_factories: dict[str, Any] = {}
         if autodiscover:
             self.discover()
 
@@ -61,17 +68,27 @@ class ProviderRegistry:
             if ep.name not in self._enrichment_factories:
                 self._enrichment_factories[ep.name] = ep.load()
 
+        for ep in entry_points(group=METRICS_ENTRY_POINT_GROUP):
+            if ep.name not in self._metrics_factories:
+                self._metrics_factories[ep.name] = ep.load()
+
     def register_adapter_provider(self, name: str, provider: Any) -> None:
         self._adapters[name] = provider
 
     def register_enrichment_provider(self, name: str, factory: Any) -> None:
         self._enrichment_factories[name] = factory
 
+    def register_metrics_provider(self, name: str, factory: Any) -> None:
+        self._metrics_factories[name] = factory
+
     def list_adapter_providers(self) -> list[str]:
         return sorted(self._adapters.keys())
 
     def list_enrichment_providers(self) -> list[str]:
         return sorted(self._enrichment_factories.keys())
+
+    def list_metrics_providers(self) -> list[str]:
+        return sorted(self._metrics_factories.keys())
 
     def get_adapter_provider(self, name: str) -> Any:
         if name not in self._adapters:
@@ -125,6 +142,51 @@ class ProviderRegistry:
             instance = factory() if callable(factory) else factory
             providers.append(instance)
         return providers
+
+    def build_metrics_provider(
+        self,
+        backend_name: str,
+        config: dict[str, Any],
+        *,
+        adapter_provider_name: str = "local",
+    ) -> MetricsProvider:
+        selected = backend_name.strip().lower()
+        if selected in {"local", "prometheus", "otlp", "statsd"}:
+            adapter = self._adapters.get(adapter_provider_name)
+            builder = getattr(adapter, "build_metrics_provider", None) if adapter else None
+            if callable(builder):
+                built: MetricsProvider = builder(config, backend=selected)
+                return built
+
+        if selected in self._metrics_factories:
+            factory = self._metrics_factories[selected]
+            instance: MetricsProvider = factory() if callable(factory) else factory
+            return instance
+
+        if selected in self._adapters:
+            adapter_builder = getattr(self._adapters[selected], "build_metrics_provider", None)
+            if callable(adapter_builder):
+                built_adapter: MetricsProvider = adapter_builder(config)
+                return built_adapter
+
+        available = ", ".join(self.list_metrics_providers()) or "(none)"
+        raise KeyError(
+            f"Metrics provider '{backend_name}' is not installed/registered. Available: {available}"
+        )
+
+    def build_telemetry_provider(
+        self,
+        adapter_provider_name: str,
+        config: dict[str, Any],
+        *,
+        metrics: MetricsProvider,
+    ) -> TelemetryProvider:
+        adapter = self._adapters.get(adapter_provider_name)
+        builder = getattr(adapter, "build_telemetry_provider", None) if adapter else None
+        if callable(builder):
+            built: TelemetryProvider = builder(config, metrics=metrics)
+            return built
+        return NoopTelemetryProvider(metrics=metrics)
 
     def build_decision_model(
         self, provider_name: str, config: dict[str, Any]
