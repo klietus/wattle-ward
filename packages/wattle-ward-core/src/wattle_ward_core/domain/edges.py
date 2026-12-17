@@ -32,11 +32,19 @@ class GraphEdge(BaseModel):
 ALLOWED_EDGE_ENDPOINTS: dict[EdgeType, tuple[frozenset[NodeType], frozenset[NodeType]]] = {
     EdgeType.HOSTS: (
         frozenset({NodeType.ENVIRONMENT}),
-        frozenset({NodeType.SERVICE, NodeType.DEPLOYMENT}),
+        frozenset({NodeType.APPLICATION, NodeType.SERVICE, NodeType.DEPLOYMENT}),
     ),
     EdgeType.OWNS: (
         frozenset({NodeType.PROJECT}),
+        frozenset({NodeType.APPLICATION, NodeType.SERVICE}),
+    ),
+    EdgeType.CONTAINS: (
+        frozenset({NodeType.APPLICATION}),
         frozenset({NodeType.SERVICE}),
+    ),
+    EdgeType.HAS_ENVIRONMENT: (
+        frozenset({NodeType.APPLICATION}),
+        frozenset({NodeType.ENVIRONMENT}),
     ),
     EdgeType.EXPOSES: (
         frozenset({NodeType.SERVICE}),
@@ -52,15 +60,15 @@ ALLOWED_EDGE_ENDPOINTS: dict[EdgeType, tuple[frozenset[NodeType], frozenset[Node
     ),
     EdgeType.BOUND_TO: (
         frozenset({NodeType.CONTROL}),
-        frozenset({NodeType.ENDPOINT, NodeType.SERVICE}),
+        frozenset({NodeType.ENDPOINT, NodeType.SERVICE, NodeType.APPLICATION}),
     ),
     EdgeType.PROTECTED_BY: (
-        frozenset({NodeType.ENDPOINT, NodeType.SERVICE}),
+        frozenset({NodeType.ENDPOINT, NodeType.SERVICE, NodeType.APPLICATION}),
         frozenset({NodeType.CONTROL}),
     ),
     EdgeType.AFFECTS: (
         frozenset({NodeType.VULNERABILITY}),
-        frozenset({NodeType.ENDPOINT, NodeType.SERVICE}),
+        frozenset({NodeType.ENDPOINT, NodeType.SERVICE, NodeType.APPLICATION}),
     ),
     EdgeType.VERIFIED_BY: (
         frozenset({NodeType.VULNERABILITY}),

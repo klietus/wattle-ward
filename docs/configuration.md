@@ -52,6 +52,18 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_OSV_ENDPOINT` | `https://api.osv.dev` | Base URL for `OSVLiveEnrichmentProvider` (`/v1/vulns/{id}` and `/v1/query`). |
 | `WATTLE_OSV_TIMEOUT_S` | `5.0` | HTTP timeout (seconds) for live OSV advisory lookups. |
 | `WATTLE_REPO_ROOTS` | *(unset)* | Comma-separated local repository paths scanned by `LocalFilesystemRepoInspector` / `code_reachability` (e.g., `/repos/payments,/repos/checkout`). |
+| `WATTLE_SANDBOX_MODE` | `subprocess` | Local sandbox mode: `subprocess` (local temp dir), `saas_staging` (egress-allowlisted remote staging runner), or `saas_docker` (hardened read-only Docker probe container). |
+| `WATTLE_STAGING_ALLOWED_HOSTS` | *(unset)* | Comma-separated exact or wildcard staging hostnames allowed by `SaaSStagingSandboxRunner` (e.g., `*.staging.acme.io,preview.acme.io`). Cloud metadata IPs and prod hosts are blocked by default. |
+| `WATTLE_STAGING_DEFAULT_TARGET_URL` | *(unset)* | Optional fallback staging URL when `VulnerabilityNode.target_snapshot_id` is not a `target:https://...` URI. |
+| `WATTLE_STAGING_ALLOW_PRIVATE_NETWORKS` | `false` | Keep `false` in production/SaaS to block RFC1918/loopback SSRF; cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`) remain unconditionally blocked. |
+| `WATTLE_STAGING_AUTH_HEADER_NAME` | *(unset)* | Scoped non-production auth header injected into ephemeral staging sandboxes (wiped on `destroy()`). |
+| `WATTLE_STAGING_AUTH_TOKEN` | *(unset)* | Scoped non-production auth credential paired with `WATTLE_STAGING_AUTH_HEADER_NAME` (never committed or logged). |
+| `WATTLE_STAGING_REGRESSION_HEALTH_PATH` | *(unset)* | Optional staging health path (e.g., `/healthz`) probed by `SaaSStagingSandboxRunner.run_regression_suite()`. |
+| `WATTLE_AGENT_BACKEND` | `local` | Neural-plane agent implementation: `local` (deterministic mocks) or `llm` (typed OpenAI-compatible structured JSON client for `SynthesisAgent`, `DefenseAgent`, `RemediationAgent`, and `llm_cve_research`). |
+| `WATTLE_LLM_ENDPOINT` | `https://api.openai.com/v1/chat/completions` | OpenAI-compatible Chat Completions endpoint (OpenAI, Gemini compat, LiteLLM/OpenRouter, Ollama/vLLM). |
+| `WATTLE_LLM_MODEL` | `gpt-4.1-mini` | Model identifier used by typed LLM agents. |
+| `WATTLE_LLM_API_KEY` | *(unset)* | Bearer API key for `WATTLE_LLM_ENDPOINT`. |
+| `WATTLE_LLM_TIMEOUT_S` | `30.0` | HTTP request timeout (seconds) for LLM agent proposals. |
 | `WATTLE_METRICS_BACKEND` | `local` | Pluggable `MetricsProvider` entry-point name (`local` \| `prometheus` \| `otlp` \| `statsd` \| `aws_cloudwatch` \| `gcp_monitoring` \| custom). |
 | `WATTLE_TELEMETRY_SERVICE_NAME` | `wattle-ward` | Logical service name stamped onto OTLP `resourceMetrics` (`service.name`) and structured JSON telemetry logs. |
 | `WATTLE_STRUCTURED_LOGS` | `false` | Emit structured JSON telemetry logs with `trace_id`/`span_id` correlation and automatic secret redaction. |

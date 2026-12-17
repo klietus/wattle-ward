@@ -1,6 +1,7 @@
-"""All 12 Symbolic Graph node types (one file per node type) and registry helpers."""
+"""All 13 Symbolic Graph node types (one file per node type) and registry helpers."""
 
 from wattle_ward_core.domain.nodes.adr import ADRNode
+from wattle_ward_core.domain.nodes.application import ApplicationNode
 from wattle_ward_core.domain.nodes.base import BaseNode, compute_state_version_hash
 from wattle_ward_core.domain.nodes.control import ControlNode
 from wattle_ward_core.domain.nodes.deployment import DeploymentNode
@@ -24,6 +25,7 @@ from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
 __all__ = [
     "NODE_REGISTRY",
     "ADRNode",
+    "ApplicationNode",
     "BaseNode",
     "ControlNode",
     "DeploymentNode",

@@ -30,6 +30,7 @@ from wattle_ward_core.domain.errors import (
 )
 from wattle_ward_core.domain.nodes import (
     ADRNode,
+    ApplicationNode,
     ControlNode,
     DeploymentNode,
     EndpointNode,
@@ -53,10 +54,11 @@ from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
 from wattle_ward_local.sqlite_store import SharedSQLiteDatabase
 
 
-def test_all_12_node_types_roundtrip_and_canonical_hash() -> None:
+def test_all_13_node_types_roundtrip_and_canonical_hash() -> None:
     nodes = [
         EnvironmentNode(node_id="env:1", name="prod", tier=TrustRing.RING_0),
         ProjectNode(node_id="proj:1", name="checkout", owner_team="core"),
+        ApplicationNode(node_id="app:1", name="checkout-app", project_id="proj:1"),
         ServiceNode(node_id="svc:1", name="payments"),
         EndpointNode(node_id="ep:1", service_id="svc:1", method="POST", path="/pay"),
         PRNode(node_id="pr:1", repo="org/pay", pr_number=1, title="fix"),
@@ -74,7 +76,7 @@ def test_all_12_node_types_roundtrip_and_canonical_hash() -> None:
         ADRNode(node_id="adr:1", adr_id="ADR-001", title="Use Ed25519"),
         TicketNode(node_id="ticket:1", external_key="SEC-1"),
     ]
-    assert len(nodes) == 12
+    assert len(nodes) == 13
     for node in nodes:
         h1 = compute_state_version_hash(node)
         # Volatile fields (version, updated_at) must not alter semantic state_version_hash

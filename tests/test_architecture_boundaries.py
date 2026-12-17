@@ -80,6 +80,6 @@ def test_one_file_per_node_type_and_complete_policies() -> None:
     node_files = {
         p.stem for p in nodes_dir.glob("*.py") if p.stem not in {"__init__", "base", "registry"}
     }
-    assert len(node_files) == len(NodeType) == 12
+    assert len(node_files) == len(NodeType) == 13
     assert set(NODE_REGISTRY.keys()) == set(NodeType)
     assert set(MUTATION_MATRIX.keys()) == set(NodeType)

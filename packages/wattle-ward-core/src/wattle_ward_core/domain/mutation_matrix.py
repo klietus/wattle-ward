@@ -112,7 +112,24 @@ TICKET_STATE_TRANSITIONS: dict[TicketState, frozenset[TicketState]] = {
 
 MUTATION_MATRIX: dict[NodeType, NodeMutationRule] = {
     NodeType.ENVIRONMENT: NodeMutationRule(
-        allowed_mutators=frozenset({MutatorPrincipal.INFRA_WATCHER, MutatorPrincipal.SYSTEM_ADMIN}),
+        allowed_mutators=frozenset(
+            {
+                MutatorPrincipal.INFRA_WATCHER,
+                MutatorPrincipal.DEPLOYMENT_WATCHER,
+                MutatorPrincipal.SYSTEM_ADMIN,
+            }
+        ),
+        field_restrictions={},
+    ),
+    NodeType.APPLICATION: NodeMutationRule(
+        allowed_mutators=frozenset(
+            {
+                MutatorPrincipal.INFRA_WATCHER,
+                MutatorPrincipal.JIRA_WATCHER,
+                MutatorPrincipal.DOCS_AS_CODE_WATCHER,
+                MutatorPrincipal.SYSTEM_ADMIN,
+            }
+        ),
         field_restrictions={},
     ),
     NodeType.PROJECT: NodeMutationRule(

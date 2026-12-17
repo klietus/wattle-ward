@@ -28,6 +28,7 @@ from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateS
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
+from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.inheritance import PRContextInheritanceService
 from wattle_ward_core.services.intake import VulnerabilityIntakeService
@@ -194,6 +195,7 @@ class WattleWardContainer:
         self.inheritance_service = PRContextInheritanceService(self.graph_service)
         self.scorer = BlastRadiusScorer(self.graph_service)
         self.lineage_service = LineageService(self.graph_service)
+        self.environment_resolver = EnvironmentTargetResolver(self.graph_service)
 
         # Calibrated feed decision gate
         self.feed_gate = FeedDecisionGateEngine(
@@ -217,6 +219,7 @@ class WattleWardContainer:
             artifacts=self.artifact_store,
             sandbox_runner=self.sandbox_runner,
             synthesis_agent=self.synthesis_agent,
+            environment_resolver=self.environment_resolver,
             telemetry=self.telemetry,
         )
         self.mitigation_workflow = MitigationSynthesisWorkflow(
@@ -226,6 +229,7 @@ class WattleWardContainer:
             defense_agent=self.defense_agent,
             replay_engine=self.replay_engine,
             enforcer=self.edge_enforcer,
+            environment_resolver=self.environment_resolver,
             telemetry=self.telemetry,
         )
         self.remediation_workflow = CodeRemediationWorkflow(
@@ -302,6 +306,18 @@ class WattleWardContainer:
             await self.ledger_store.close()
             await self.graph_store.close()
             self._started = False
+
+    async def list_application_environments(self, application_id: str) -> dict[str, Any]:
+        """Return all environments for `application_id` and its active staging repro target."""
+        envs = await self.environment_resolver.list_application_environments(application_id)
+        resolved = await self.environment_resolver.resolve_for_service(
+            application_id=application_id
+        )
+        return {
+            "application_id": application_id,
+            "environments": [e.model_dump(mode="json") for e in envs],
+            "active_repro_target": resolved.model_dump(mode="json") if resolved else None,
+        }
 
     def get_telemetry_snapshot(self, *, span_limit: int = 50) -> dict[str, Any]:
         """Return structured metrics snapshot and recent instrumentation spans."""

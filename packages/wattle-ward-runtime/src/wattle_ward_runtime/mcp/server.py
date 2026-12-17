@@ -1,4 +1,4 @@
-"""FastMCP server with --mode readonly (developer & telemetry queries) and --mode full (all 14 tools)."""
+"""FastMCP server with --mode readonly (developer & telemetry queries) and --mode full (all 15 tools)."""
 
 from __future__ import annotations
 
@@ -179,6 +179,14 @@ def build_mcp_server(
             return container.get_telemetry_snapshot(span_limit=max(0, min(span_limit, 200)))
 
         return await _instrument("get_telemetry_snapshot", _run())
+
+    @mcp.tool()
+    async def list_application_environments(application_id: str) -> dict[str, Any]:
+        """List all dev/qa/staging/prod EnvironmentNodes for an application and its active repro target."""
+        return await _instrument(
+            "list_application_environments",
+            container.list_application_environments(application_id),
+        )
 
     # ------------------------------------------------------------------
     # Full AppSec Operational & Governance Tools (ONLY in --mode full)

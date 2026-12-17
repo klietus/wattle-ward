@@ -218,6 +218,10 @@ def create_app(
             symbols=symbol_list,
         )
 
+    @app.get("/applications/{application_id}/environments")
+    async def list_application_environments(application_id: str) -> dict[str, Any]:
+        return await active_container.list_application_environments(application_id)
+
     @app.post("/ci/regression-gate")
     async def ci_regression_gate(body: RegressionGateRequest) -> dict[str, Any]:
         report = await active_container.regression_gate_workflow.evaluate_release_candidate(

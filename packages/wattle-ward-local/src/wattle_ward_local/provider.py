@@ -36,6 +36,14 @@ from wattle_ward_local.enrichment_providers import (
     DeterministicCVEResearchProvider,
     GraphContextEnrichmentProvider,
 )
+from wattle_ward_local.llm_agents import (
+    LLMAgentConfig,
+    LLMCVEResearchProvider,
+    LLMDefenseAgent,
+    LLMRemediationAgent,
+    LLMSynthesisAgent,
+    OpenAICompatibleLLMClient,
+)
 from wattle_ward_local.local_cas import LocalCASArtifactStore
 from wattle_ward_local.memory_bus import InMemoryAsyncEventBus
 from wattle_ward_local.memory_enforcer import InMemoryEdgeEnforcer
@@ -46,6 +54,7 @@ from wattle_ward_local.mock_agents import (
     LocalTrafficReplayEngine,
 )
 from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
+from wattle_ward_local.saas_sandbox import SaaSStagingSandboxConfig, SaaSStagingSandboxRunner
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
@@ -105,8 +114,40 @@ class LocalAdapterProvider:
         max_hops = int(config.get("max_hops", 8))
         return InMemoryAsyncEventBus(ledger, max_hops=max_hops)
 
+    def _build_llm_client(self, config: dict[str, Any]) -> OpenAICompatibleLLMClient:
+        llm_cfg = LLMAgentConfig(
+            endpoint_url=str(
+                config.get("llm_endpoint", "https://api.openai.com/v1/chat/completions")
+            ),
+            model=str(config.get("llm_model", "gpt-4.1-mini")),
+            api_key=config.get("llm_api_key"),
+            timeout_s=float(config.get("llm_timeout_s", 30.0)),
+            temperature=float(config.get("llm_temperature", 0.0)),
+        )
+        return OpenAICompatibleLLMClient(llm_cfg)
+
     def build_sandbox_runner(self, config: dict[str, Any]) -> SandboxRunner:
         tmp_dir = config.get("sandbox_tmp_dir")
+        mode = str(config.get("sandbox_mode", "subprocess")).lower()
+        if mode in {"saas_staging", "saas_docker"}:
+            raw_hosts = config.get("staging_allowed_hosts") or ()
+            if isinstance(raw_hosts, str):
+                allowed_hosts = tuple(h.strip() for h in raw_hosts.split(",") if h.strip())
+            else:
+                allowed_hosts = tuple(str(h).strip() for h in raw_hosts if str(h).strip())
+            saas_cfg = SaaSStagingSandboxConfig(
+                allowed_hosts=allowed_hosts,
+                default_target_url=config.get("staging_default_target_url"),
+                allow_private_networks=bool(config.get("staging_allow_private_networks", False)),
+                isolation_mode="docker" if mode == "saas_docker" else "subprocess",
+                docker_probe_image=str(config.get("staging_docker_probe_image", "alpine:3.21")),
+                auth_header_name=config.get("staging_auth_header_name"),
+                auth_token=config.get("staging_auth_token"),
+                regression_health_path=config.get("staging_regression_health_path"),
+            )
+            return SaaSStagingSandboxRunner(
+                saas_cfg, base_tmp_dir=str(tmp_dir) if tmp_dir else None
+            )
         return SubprocessSandboxRunner(base_tmp_dir=str(tmp_dir) if tmp_dir else None)
 
     def build_key_verifier(self, config: dict[str, Any]) -> KeyVerifier:
@@ -131,12 +172,18 @@ class LocalAdapterProvider:
         return DeterministicRuleDecisionModel()
 
     def build_synthesis_agent(self, config: dict[str, Any]) -> SynthesisAgent:
+        if str(config.get("agent_backend", "local")).lower() == "llm":
+            return LLMSynthesisAgent(self._build_llm_client(config))
         return DeterministicSynthesisAgent()
 
     def build_defense_agent(self, config: dict[str, Any]) -> DefenseAgent:
+        if str(config.get("agent_backend", "local")).lower() == "llm":
+            return LLMDefenseAgent(self._build_llm_client(config))
         return DeterministicDefenseAgent()
 
     def build_remediation_agent(self, config: dict[str, Any]) -> RemediationAgent:
+        if str(config.get("agent_backend", "local")).lower() == "llm":
+            return LLMRemediationAgent(self._build_llm_client(config))
         return DeterministicRemediationAgent()
 
     def build_replay_engine(self, config: dict[str, Any]) -> TrafficReplayEngine:
@@ -166,6 +213,8 @@ class LocalAdapterProvider:
             return CodeReachabilityEnrichmentProvider(
                 inspector=repo_inspector or self.build_repo_inspector(config)
             )
+        if name == "llm_cve_research":
+            return LLMCVEResearchProvider(self._build_llm_client(config))
         return None
 
     def build_default_enrichment_providers(

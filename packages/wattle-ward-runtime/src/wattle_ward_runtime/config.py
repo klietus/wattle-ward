@@ -51,6 +51,24 @@ class WattleWardSettings(BaseSettings):
     osv_timeout_s: float = Field(default=5.0, ge=0.1, le=60.0)
     repo_roots: str = ""
 
+    # Sandbox execution mode (subprocess | saas_staging | saas_docker)
+    sandbox_mode: Literal["subprocess", "saas_staging", "saas_docker"] = "subprocess"
+    staging_allowed_hosts: str = ""
+    staging_default_target_url: str | None = None
+    staging_allow_private_networks: bool = False
+    staging_docker_probe_image: str = "alpine:3.21"
+    staging_auth_header_name: str | None = None
+    staging_auth_token: str | None = None
+    staging_regression_health_path: str | None = None
+
+    # Neural-plane LLM agents (local deterministic | llm OpenAI-compatible structured JSON)
+    agent_backend: Literal["local", "llm"] = "local"
+    llm_endpoint: str = "https://api.openai.com/v1/chat/completions"
+    llm_model: str = "gpt-4.1-mini"
+    llm_api_key: str | None = None
+    llm_timeout_s: float = Field(default=30.0, ge=1.0, le=180.0)
+    llm_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
+
     # Telemetry & pluggable MetricsProvider (local | prometheus | otlp | statsd | aws_cloudwatch | gcp_monitoring)
     metrics_backend: str = "local"
     telemetry_service_name: str = "wattle-ward"
@@ -80,6 +98,20 @@ class WattleWardSettings(BaseSettings):
             "osv_endpoint": self.osv_endpoint,
             "osv_timeout_s": self.osv_timeout_s,
             "repo_roots": self.repo_root_paths(),
+            "sandbox_mode": self.sandbox_mode,
+            "staging_allowed_hosts": self.staging_allowed_host_list(),
+            "staging_default_target_url": self.staging_default_target_url,
+            "staging_allow_private_networks": self.staging_allow_private_networks,
+            "staging_docker_probe_image": self.staging_docker_probe_image,
+            "staging_auth_header_name": self.staging_auth_header_name,
+            "staging_auth_token": self.staging_auth_token,
+            "staging_regression_health_path": self.staging_regression_health_path,
+            "agent_backend": self.agent_backend,
+            "llm_endpoint": self.llm_endpoint,
+            "llm_model": self.llm_model,
+            "llm_api_key": self.llm_api_key,
+            "llm_timeout_s": self.llm_timeout_s,
+            "llm_temperature": self.llm_temperature,
             "metrics_backend": self.metrics_backend,
             "telemetry_service_name": self.telemetry_service_name,
             "structured_logs": self.structured_logs,
@@ -93,6 +125,9 @@ class WattleWardSettings(BaseSettings):
 
     def repo_root_paths(self) -> list[str]:
         return [p.strip() for p in self.repo_roots.split(",") if p.strip()]
+
+    def staging_allowed_host_list(self) -> list[str]:
+        return [h.strip() for h in self.staging_allowed_hosts.split(",") if h.strip()]
 
     def enrichment_provider_names(self) -> list[str]:
         return [name.strip() for name in self.enrichment_providers.split(",") if name.strip()]

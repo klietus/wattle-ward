@@ -30,6 +30,7 @@ from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.execution import DefenseAgent, SandboxRunner, TrafficReplayEngine
 from wattle_ward_core.ports.security import EdgeEnforcer
 from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
+from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.oracle_evaluator import DeterministicOracleEvaluator
 
@@ -58,6 +59,7 @@ class MitigationSynthesisWorkflow:
         replay_engine: TrafficReplayEngine,
         enforcer: EdgeEnforcer,
         oracle_evaluator: DeterministicOracleEvaluator | None = None,
+        environment_resolver: EnvironmentTargetResolver | None = None,
         telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._graph = graph_service
@@ -67,6 +69,7 @@ class MitigationSynthesisWorkflow:
         self._replay = replay_engine
         self._enforcer = enforcer
         self._evaluator = oracle_evaluator or DeterministicOracleEvaluator()
+        self._env_resolver = environment_resolver or EnvironmentTargetResolver(graph_service)
         self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     async def synthesize_and_shadow(
@@ -108,7 +111,7 @@ class MitigationSynthesisWorkflow:
         rollback_ref = await self._artifacts.put_bytes(proposal.rollback_spec.encode("utf-8"))
 
         # Lower-environment validation: repro must FAIL (blocked) + regression suite must PASS
-        snapshot_id = vuln.target_snapshot_id or f"snap:{vuln.affected_service}:latest"
+        snapshot_id, _resolved_env = await self._env_resolver.resolve_snapshot_or_target(vuln)
         handle = await self._runner.provision(
             snapshot_id,
             controls=[proposal.mitigation_artifact],

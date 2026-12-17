@@ -1,43 +1,100 @@
 # Wattle Ward
 
+[![CI — Lint, Typecheck, Tests & Container](https://github.com/klietus/wattle-ward/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/klietus/wattle-ward/actions/workflows/ci.yml)
+[![Security Scanning](https://github.com/klietus/wattle-ward/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/klietus/wattle-ward/actions/workflows/security.yml)
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
+![Typechecked mypy strict](https://img.shields.io/badge/mypy-strict-2A6DB2)
+![Linter ruff](https://img.shields.io/badge/lint-ruff-D7FF64?labelColor=261230)
+
 **Agentic Vulnerability Triage, Reproduction, and Deterministic Mitigation Platform** implemented in Python 3.12.
 
 Wattle Ward enforces a strict **Neuro-Symbolic Separation of Concerns** and **Operational Asymmetry**:
-- **Hard to Roll Forward**: Calibrated feed decision gates (with [Jev](docs/providers.md#2-calibrated-decision-model-providers-calibrateddecisionmodel--jev) adapter support) → pluggable enrichment workflow providers → Stage 1 synthesis → Stage 2 virgin cold-boot oracle validation (supporting both **self-hosted snapshot sandboxes** and **SaaS remote staging/preview endpoints**) → lower-environment validation → historical traffic replay ($\le 0.0001\%$ false-positive rate) → shadow observation → content-addressed `EvidenceBundle` → single-use challenge-nonce **Ed25519 HITL attestation token**.
+- **Hard to Roll Forward**: Calibrated feed decision gates (with [Jev System One](docs/providers.md#2-calibrated-decision-model-providers-calibrateddecisionmodel--jev) adapter support) → ordered enrichment (`osv_live` + multi-repo AST `code_reachability`) → Stage 1 synthesis → Stage 2 virgin cold-boot oracle validation (supporting both **self-hosted snapshot sandboxes** and **SaaS remote staging/preview endpoints**) → lower-environment validation → historical traffic replay ($\le 0.0001\%$ false-positive rate) → shadow observation → content-addressed `EvidenceBundle` → single-use challenge-nonce **Ed25519 HITL attestation token**.
 - **Trivial to Roll Back**: Zero-auth atomic rollback executing CAS-verified `rollback_spec` in `<100ms`, bypassing feed debounce/decision gates, retrying across optimistic-lock races, forcing `rolled_back` state, and re-opening exposure alerts.
-- **Symbolic Graph as Single Source of Truth**: 12 cleanly separated per-node schemas (one file per node type), executable Node Mutation Matrix, persisted deterministic Reasoning Traces ("Check My Work"), Naked Repro Gate stopgap retirement, and CI/CD Canonical Security Corpus regression gating.
+- **Symbolic Graph as Single Source of Truth**: 13 cleanly separated per-node schemas (one file per node type, including `ApplicationNode` + per-app `EnvironmentNode` staging resolution), executable Node Mutation Matrix, persisted deterministic Reasoning Traces ("Check My Work"), Naked Repro Gate stopgap retirement, CI/CD Canonical Security Corpus regression gating, and pluggable Prometheus/OTLP/StatsD/CloudWatch/Cloud Monitoring telemetry.
 
 ---
 
-## Documentation
+## System Architecture
 
-| Document | Contents |
-|---|---|
-| [`docs/installation.md`](docs/installation.md) | `uv` workspace setup, selective package installs (`[local\|aws\|gcp]`), single-image Docker & Compose hosting, Claude MCP setup |
-| [`docs/configuration.md`](docs/configuration.md) | Complete `WATTLE_*` environment variable reference, per-port backend selection, Jev config, `FeedGateCalibration`, SaaS staging target config, AWS/GCP config models |
-| [`docs/architecture.md`](docs/architecture.md) | 6-package dependency DAG, Self-Hosted Snapshot vs. SaaS Remote Staging topologies, 12 per-node schemas + upcasters, Mutation Matrix, concurrency & outbox guarantees |
-| [`docs/providers.md`](docs/providers.md) | All 17 `Protocol` ports, Local/AWS/GCP matrix, Jev wire contract, Live OSV & Code Reachability Enrichment, Pluggable Metrics & Telemetry Providers (`prometheus`/`otlp`/`statsd`/`cloudwatch`/`gcp`), SaaS staging runner pattern, writing & contract-testing custom providers |
-| [`docs/workflows.md`](docs/workflows.md) | All 7 deterministic workflows (Feed Gate, Intake & Enrichment, Two-Stage Verification, Mitigation & HITL, Code Remediation, Naked Repro & CI Regression Gate, Zero-Auth Rollback) + reactive bus subscriptions |
-| [`docs/use-cases.md`](docs/use-cases.md) | End-to-end operational scenarios with concrete HTTP, CLI, and MCP (`readonly` & `full`) examples |
-| [`docs/system-design.md`](docs/system-design.md) | Source technical specification & cloud reference architectures (AWS Option A & GCP Option B) |
-| [`AGENTS.md`](AGENTS.md) | Engineering handbook & strict architectural invariants for contributors and AI coding agents |
+```mermaid
+flowchart LR
+    subgraph Feeds["External Signals (HMAC Webhooks)"]
+        F1["CVE / SAST / Bounty"]
+        F2["GitHub PRs / Deployments / Docs / Jira"]
+    end
+
+    subgraph Gate["Calibrated Feed Gate"]
+        G1["Validate + 2-Tier Dedup + Debounce"]
+        G2["Jev System One / Rule Model"]
+        G1 --> G2
+    end
+
+    subgraph Core["Deterministic Control Plane (wattle-ward-core)"]
+        SG["Symbolic Graph (13 Node Types) + Mutation Matrix + Outbox"]
+        CAS["WORM Content-Addressed Artifact Store (SHA-256)"]
+        ENR["Ordered Enrichment: OSV Live -> AST Code Reachability"]
+        S2["Stage 2 Virgin Cold-Boot Oracle Validation"]
+        HITL["Ed25519 Single-Use Nonce HITL Gate"]
+        NRG["Naked Repro Gate & CI Regression Corpus"]
+        RB["Zero-Auth Atomic Rollback (<100ms, Bypasses Gates)"]
+    end
+
+    subgraph Neural["Unprivileged Neural / Probabilistic Plane"]
+        SYN["SynthesisAgent -> repro.sh + OracleSpec"]
+        DEF["DefenseAgent -> WAF/Envoy Rule + rollback_spec"]
+        REM["RemediationAgent -> Minimal-Churn Patch"]
+    end
+
+    subgraph Surfaces["Execution, Edge & Observability"]
+        SBX["Ephemeral Sandbox (Self-Hosted or SaaS Staging Allowlist)"]
+        EDGE["Edge Enforcer (Shadow -> Enforced)"]
+        OBS["Prometheus /metrics, OTLP, StatsD, MCP (readonly/full)"]
+    end
+
+    F1 --> G1
+    F2 --> G1
+    G2 -->|"Route / Escalate"| SG
+    SG --> ENR
+    ENR -->|"Validated + In-Use"| SYN
+    SYN --> SBX
+    SBX --> S2
+    S2 -->|"Confirmed"| DEF
+    DEF -->|"FP <= 0.0001% + Shadow"| HITL
+    HITL -->|"Signed Ed25519 Token"| EDGE
+    EDGE -.->|"5xx / p99 Breach or Operator"| RB
+    RB -->|"Instant Unbind"| EDGE
+    SG --> REM
+    REM --> NRG
+    S2 --> CAS
+    SG --> OBS
+    RB --> OBS
+```
+
+### Package Dependency DAG (Enforced by AST Boundary Tests)
+
+```mermaid
+flowchart TB
+    LOCAL["wattle-ward-local (SQLite, CAS, Ed25519, Jev, OSV, AST Reachability, SaaS Sandbox, LLM Agents, Telemetry)"]
+    AWS["wattle-ward-aws (AWS Option A Configs & Stubs)"]
+    GCP["wattle-ward-gcp (GCP Option B Configs & Stubs)"]
+    CONTRACTS["wattle-ward-contracts (13 Reusable Port Contract Suites)"]
+    RUNTIME["wattle-ward-runtime (FastAPI, FastMCP, CLI, ProviderRegistry via entry_points)"]
+    CORE["wattle-ward-core (PURE PYTHON: pydantic + uuid6 ONLY)"]
+
+    LOCAL --> CORE
+    AWS --> CORE
+    GCP --> CORE
+    CONTRACTS --> CORE
+    RUNTIME --> CORE
+    RUNTIME -.->|"entry_points discovery only"| LOCAL
+    RUNTIME -.->|"entry_points discovery only"| AWS
+    RUNTIME -.->|"entry_points discovery only"| GCP
+```
 
 ---
 
-## Workspace Structure (`uv` Monorepo)
-
-| Package | Role |
-|---|---|
-| `packages/wattle-ward-core` | Pure-Python domain (`pydantic` + `uuid6` only), 12 per-node schema files, canonical hashing, Mutation Matrix, 17 `Protocol` ports, calibrated feed gates, services, workflows, governance, and watchers |
-| `packages/wattle-ward-contracts` | 13 reusable `pytest` port contract test suites for all storage, bus, gate-state, decision-model, enrichment, repo-inspector, metrics, telemetry, sandbox, and security adapters |
-| `packages/wattle-ward-local` | Local/Docker adapters (SQLite WAL graph/ledger/gate-state, Local WORM CAS, memory bus, subprocess sandbox, Ed25519 keys, local & Jev HTTP decision models, live OSV advisory & AST/manifest code-reachability enrichment, Prometheus/OTLP/StatsD telemetry & metrics providers) |
-| `packages/wattle-ward-aws` | AWS Option A typed configs & `Protocol`-compliant adapter stubs (Neptune, DynamoDB, S3 Object Lock, EventBridge/MSK, Firecracker, KMS, WAF) |
-| `packages/wattle-ward-gcp` | GCP Option B typed configs & `Protocol`-compliant adapter stubs (Spanner, Firestore, GCS WORM, Pub/Sub, gVisor GCE, Cloud KMS, Cloud Armor) |
-| `packages/wattle-ward-runtime` | 12-factor `WattleWardSettings`, entry-point `ProviderRegistry`, DI container, FastAPI API (HMAC webhooks, CI gate, zero-auth rollback), official MCP server (`--mode readonly\|full`), and CLI |
-
----
-
-## Quickstart
+## Quickstart & Live Demo Output
 
 ```bash
 # Local (uv)
@@ -51,7 +108,55 @@ docker build -t wattle-ward:local .
 docker run --rm wattle-ward:local demo
 docker compose up -d api
 curl -sf http://localhost:8000/healthz
+curl -sf http://localhost:8000/metrics
 ```
+
+Running `uv run wattle-ward demo` executes the full deterministic lifecycle end-to-end (calibrated feed gate → CVE enrichment → Stage 1 synthesis & Stage 2 virgin cold-boot verification → replay FP check & shadow bundle → Ed25519 HITL enforcement → remediation → Naked Repro stopgap retirement → CI regression gate):
+
+```json
+{
+  "status": "ok",
+  "vulnerability_id": "vuln:VULN-2026-0812",
+  "gate_action": "escalate",
+  "enrichment_status": "validated",
+  "repro_status_confirmed": "confirmed",
+  "evidence_bundle_id": "sha256:c3b61d6045e809ea9874a98c62dc0ec163205456b38ca61ca72012a9593621ae",
+  "enforced_control_id": "ctrl:vuln:VULN-2026-0812:491a3b6d",
+  "remediation_ready": true,
+  "naked_repro_retired_controls": [
+    "ctrl:vuln:VULN-2026-0812:491a3b6d"
+  ],
+  "regression_gate_passed": true
+}
+```
+
+---
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [`docs/installation.md`](docs/installation.md) | `uv` workspace setup, selective package installs (`[local\|aws\|gcp]`), single-image Docker & Compose hosting, Claude MCP setup |
+| [`docs/configuration.md`](docs/configuration.md) | Complete `WATTLE_*` environment variable reference, per-port backend selection, Jev config, `FeedGateCalibration`, SaaS staging target config, LLM & telemetry config, AWS/GCP config models |
+| [`docs/architecture.md`](docs/architecture.md) | 6-package dependency DAG, Self-Hosted Snapshot vs. SaaS Remote Staging topologies, 13 per-node schemas (`ApplicationNode` + multi-app `EnvironmentNode`) + upcasters, Mutation Matrix, concurrency & outbox guarantees |
+| [`docs/providers.md`](docs/providers.md) | All 17 `Protocol` ports, Local/AWS/GCP matrix, Jev wire contract, Live OSV & Code Reachability Enrichment, Pluggable Metrics & Telemetry Providers (`prometheus`/`otlp`/`statsd`/`cloudwatch`/`gcp`), SaaS staging runner & typed LLM agents, writing & contract-testing custom providers |
+| [`docs/workflows.md`](docs/workflows.md) | All 7 deterministic workflows (Feed Gate, Intake & Enrichment, Two-Stage Verification, Mitigation & HITL, Code Remediation, Naked Repro & CI Regression Gate, Zero-Auth Rollback) + reactive bus subscriptions |
+| [`docs/use-cases.md`](docs/use-cases.md) | End-to-end operational scenarios with concrete HTTP, CLI, and MCP (`readonly` & `full`) examples |
+| [`docs/system-design.md`](docs/system-design.md) | Source technical specification & cloud reference architectures (AWS Option A & GCP Option B) |
+| [`AGENTS.md`](AGENTS.md) | Engineering handbook & strict architectural invariants for contributors and AI coding agents |
+
+---
+
+## Workspace Structure (`uv` Monorepo)
+
+| Package | Role |
+|---|---|
+| `packages/wattle-ward-core` | Pure-Python domain (`pydantic` + `uuid6` only), 13 per-node schema files (`ApplicationNode` + per-app `EnvironmentNode`), canonical hashing, Mutation Matrix, 17 `Protocol` ports, calibrated feed gates, services, workflows, governance, and watchers |
+| `packages/wattle-ward-contracts` | 13 reusable `pytest` port contract test suites for all storage, bus, gate-state, decision-model, enrichment, repo-inspector, metrics, telemetry, sandbox, and security adapters |
+| `packages/wattle-ward-local` | Local/Docker adapters (SQLite WAL graph/ledger/gate-state, Local WORM CAS, memory bus, subprocess & SaaS staging sandboxes, Ed25519 keys, local & Jev HTTP decision models, live OSV advisory & AST/manifest code-reachability enrichment, typed OpenAI-compatible LLM agents, Prometheus/OTLP/StatsD telemetry & metrics providers) |
+| `packages/wattle-ward-aws` | AWS Option A typed configs & `Protocol`-compliant adapter stubs (Neptune, DynamoDB, S3 Object Lock, EventBridge/MSK, Firecracker, KMS, WAF, CloudWatch) |
+| `packages/wattle-ward-gcp` | GCP Option B typed configs & `Protocol`-compliant adapter stubs (Spanner, Firestore, GCS WORM, Pub/Sub, gVisor GCE, Cloud KMS, Cloud Armor, Cloud Monitoring) |
+| `packages/wattle-ward-runtime` | 12-factor `WattleWardSettings`, entry-point `ProviderRegistry`, DI container, FastAPI API (HMAC webhooks, `/metrics`, `/telemetry/snapshot`, `/reachability/dependency`, CI gate, zero-auth rollback), official MCP server (`--mode readonly\|full`), and CLI |
 
 ---
 

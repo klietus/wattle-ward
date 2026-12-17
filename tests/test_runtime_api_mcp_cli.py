@@ -177,6 +177,11 @@ async def test_fastapi_hmac_webhooks_ci_gate_and_zero_auth_rollback(tmp_path: Pa
             assert tel_body["metrics"]["provider_id"] == "local"
             assert len(tel_body["recent_spans"]) >= 1
 
+            # Multi-environment application lookup endpoint
+            app_env_resp = await client.get("/applications/app:checkout/environments")
+            assert app_env_resp.status_code == 200
+            assert app_env_resp.json()["application_id"] == "app:checkout"
+
 
 async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> None:
     settings = WattleWardSettings(data_dir=str(tmp_path), enable_reactive_workflows=False)
@@ -187,10 +192,11 @@ async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> 
         ro_tools = {t.name for t in await ro_mcp.list_tools()}
         full_tools = {t.name for t in await full_mcp.list_tools()}
 
-        assert len(ro_tools) == 9
-        assert len(full_tools) == 14
+        assert len(ro_tools) == 10
+        assert len(full_tools) == 15
         assert "check_dependency_reachability" in ro_tools
         assert "get_telemetry_snapshot" in ro_tools
+        assert "list_application_environments" in ro_tools
         assert "abort_mitigation_rollback" not in ro_tools
         assert "submit_attestation" not in ro_tools
         assert {
@@ -250,6 +256,10 @@ async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> 
         assert reach_res is not None
         tel_tool_res = await ro_mcp.call_tool("get_telemetry_snapshot", {"span_limit": 10})
         assert tel_tool_res is not None
+        app_envs_res = await ro_mcp.call_tool(
+            "list_application_environments", {"application_id": "app:checkout"}
+        )
+        assert app_envs_res is not None
         missing_trace = await ro_mcp.call_tool(
             "inspect_reasoning_trace", {"decision_id": "missing"}
         )

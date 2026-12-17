@@ -45,10 +45,16 @@ from wattle_ward_local.enrichment_providers import (
     DeterministicCVEResearchProvider,
     GraphContextEnrichmentProvider,
 )
+from wattle_ward_local.llm_agents import (
+    LLMAgentConfig,
+    LLMCVEResearchProvider,
+    OpenAICompatibleLLMClient,
+)
 from wattle_ward_local.local_cas import LocalCASArtifactStore
 from wattle_ward_local.memory_bus import InMemoryAsyncEventBus
 from wattle_ward_local.memory_enforcer import InMemoryEdgeEnforcer
 from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
+from wattle_ward_local.saas_sandbox import SaaSStagingSandboxConfig, SaaSStagingSandboxRunner
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
@@ -216,6 +222,39 @@ class TestLocalSandboxRunnerContract(SandboxRunnerContractSuite):
     @pytest.fixture
     def sandbox_runner(self, tmp_path: Path) -> SandboxRunner:
         return SubprocessSandboxRunner(base_tmp_dir=tmp_path / "sandboxes")
+
+
+class TestSaaSStagingSandboxRunnerContract(SandboxRunnerContractSuite):
+    @pytest.fixture
+    def sandbox_runner(self, tmp_path: Path) -> SandboxRunner:
+        return SaaSStagingSandboxRunner(
+            SaaSStagingSandboxConfig(allowed_hosts=("*.staging.example",)),
+            base_tmp_dir=tmp_path / "saas-sandboxes",
+        )
+
+
+class TestLLMCVEResearchContract(EnrichmentProviderContractSuite):
+    @pytest.fixture
+    def enrichment_provider(self) -> EnrichmentProvider:
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"cwe_id": "CWE-89", "confidence": 0.9, "notes": "ok"}'
+                            }
+                        }
+                    ]
+                },
+            )
+
+        client = OpenAICompatibleLLMClient(
+            LLMAgentConfig(endpoint_url="https://llm.local/v1/chat/completions"),
+            transport=httpx.MockTransport(_handler),
+        )
+        return LLMCVEResearchProvider(client)
 
 
 class TestLocalKeyVerifierContract(KeyVerifierContractSuite):

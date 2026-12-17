@@ -7,6 +7,7 @@ from typing import Any
 
 from wattle_ward_core.domain.enums import NodeType
 from wattle_ward_core.domain.nodes.adr import ADRNode
+from wattle_ward_core.domain.nodes.application import ApplicationNode
 from wattle_ward_core.domain.nodes.base import BaseNode
 from wattle_ward_core.domain.nodes.control import ControlNode
 from wattle_ward_core.domain.nodes.deployment import DeploymentNode
@@ -25,6 +26,7 @@ NodeUpcaster = Callable[[dict[str, Any]], dict[str, Any]]
 NODE_REGISTRY: dict[NodeType, type[BaseNode]] = {
     NodeType.ENVIRONMENT: EnvironmentNode,
     NodeType.PROJECT: ProjectNode,
+    NodeType.APPLICATION: ApplicationNode,
     NodeType.SERVICE: ServiceNode,
     NodeType.ENDPOINT: EndpointNode,
     NodeType.PR: PRNode,

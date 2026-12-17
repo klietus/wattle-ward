@@ -8,6 +8,7 @@ from enum import StrEnum
 class NodeType(StrEnum):
     ENVIRONMENT = "environment"
     PROJECT = "project"
+    APPLICATION = "application"
     SERVICE = "service"
     ENDPOINT = "endpoint"
     PR = "pr"
@@ -23,6 +24,8 @@ class NodeType(StrEnum):
 class EdgeType(StrEnum):
     HOSTS = "hosts"
     OWNS = "owns"
+    CONTAINS = "contains"
+    HAS_ENVIRONMENT = "has_environment"
     EXPOSES = "exposes"
     DEPLOYS = "deploys"
     DEPLOYED_BY = "deployed_by"
@@ -64,6 +67,17 @@ class ExposureTier(StrEnum):
     INTERNET_FACING = "internet_facing"
     EDGE_MESH = "edge_mesh"
     INTERNAL_VPC = "internal_vpc"
+
+
+class EnvironmentKind(StrEnum):
+    """Lifecycle classification of an EnvironmentNode (production is NEVER repro-target eligible)."""
+
+    DEV = "dev"
+    QA = "qa"
+    STAGING = "staging"
+    PR_PREVIEW = "pr_preview"
+    CANARY = "canary"
+    PRODUCTION = "production"
 
 
 class TrustRing(StrEnum):
