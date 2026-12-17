@@ -48,7 +48,7 @@ class AWSAdapterProvider:
         return S3ObjectLockArtifactStore(self._cfg(config))
 
     def build_event_bus(self, config: dict[str, Any], ledger: LedgerStore) -> EventBus:
-        return EventBridgeMSKEventBus(self._cfg(config))
+        return EventBridgeMSKEventBus(self._cfg(config), ledger=ledger)
 
     def build_sandbox_runner(self, config: dict[str, Any]) -> SandboxRunner:
         return FirecrackerEC2SandboxRunner(self._cfg(config))

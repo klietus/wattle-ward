@@ -6,7 +6,7 @@ Wattle Ward isolates every infrastructure, execution, observability, model, and 
 
 ## 1. Complete Port & Provider Matrix
 
-| Category | Port (`wattle_ward_core.ports`) | `wattle-ward-local` (Ready Today) | `wattle-ward-aws` (Option A Stubs) | `wattle-ward-gcp` (Option B Stubs) |
+| Category | Port (`wattle_ward_core.ports`) | `wattle-ward-local` (Ready Today) | `wattle-ward-aws` (Option A `boto3`, Contract-Verified) | `wattle-ward-gcp` (Option B `google-cloud-*`, Contract-Verified) |
 |---|---|---|---|---|
 | **Storage** | `GraphStore` | `SQLiteGraphStore` (WAL + optimistic lock) | `NeptuneGraphStore` | `SpannerGraphStore` |
 | **Storage** | `LedgerStore` | `SQLiteLedgerStore` (outbox + nonces) | `DynamoDBLedgerStore` | `FirestoreLedgerStore` |

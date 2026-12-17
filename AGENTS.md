@@ -51,8 +51,8 @@ wattle-ward/
 │   ├── wattle-ward-core/             # Pure Python domain (pydantic + uuid6 ONLY), 13 node files, ports, feed gates, services, workflows, governance, watchers
 │   ├── wattle-ward-contracts/        # Reusable pytest contract suites for all infrastructure, gate, decision-model & enrichment ports
 │   ├── wattle-ward-local/            # Local/Docker adapters (SQLite, Local CAS, Memory Bus, Subprocess Sandbox, Ed25519, local/Jev decision model, CVE enrichment)
-│   ├── wattle-ward-aws/              # AWS Option A typed configs & Protocol-compliant adapter stubs
-│   ├── wattle-ward-gcp/              # GCP Option B typed configs & Protocol-compliant adapter stubs
+│   ├── wattle-ward-aws/              # AWS Option A typed configs & boto3 adapter implementations (contract-verified)
+│   ├── wattle-ward-gcp/              # GCP Option B typed configs & google-cloud-* adapter implementations (contract-verified)
 │   └── wattle-ward-runtime/          # Settings, entry-point ProviderRegistry, DI container, FastAPI API, FastMCP, CLI; optional extras [local|aws|gcp]
 └── tests/                            # Workspace integration, E2E, contract, and AST boundary tests
 ```

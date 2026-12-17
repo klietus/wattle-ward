@@ -48,7 +48,7 @@ class GCPAdapterProvider:
         return GCSWormArtifactStore(self._cfg(config))
 
     def build_event_bus(self, config: dict[str, Any], ledger: LedgerStore) -> EventBus:
-        return PubSubEventBus(self._cfg(config))
+        return PubSubEventBus(self._cfg(config), ledger=ledger)
 
     def build_sandbox_runner(self, config: dict[str, Any]) -> SandboxRunner:
         return GVisorGCESandboxRunner(self._cfg(config))

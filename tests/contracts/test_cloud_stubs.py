@@ -21,6 +21,7 @@ from wattle_ward_core.domain.governance import (
 )
 from wattle_ward_core.domain.ingestion import GateDecision
 from wattle_ward_core.domain.nodes.environment import EnvironmentNode
+from wattle_ward_core.domain.traces import ReasoningTrace
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus, WorkflowSubscription
 from wattle_ward_core.ports.enrichment import EnrichmentProvider
@@ -113,6 +114,8 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
     handle = SandboxHandle(sandbox_id="s1", snapshot_id="snap:1")
     auth_key = AuthorizedKey(signer_identity="sec@x", key_id="k1", public_key_bytes=b"0" * 32)
 
+    valid_ref = "sha256:" + "0" * 64
+    trace = ReasoningTrace(verdict="ok", subject_node_id="env:1").with_computed_proof()
     async_calls = [
         graph.initialize(),
         graph.upsert_node(env_node),
@@ -121,13 +124,12 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
         graph.upsert_edge(edge),
         graph.get_edges(),
         graph.traverse_bfs("env:1"),
-        graph.close(),
         ledger.initialize(),
         ledger.append_event(evt),
         ledger.mark_event_published("e1"),
         ledger.list_unpublished_events(),
         ledger.list_events(),
-        ledger.append_trace({}),  # type: ignore[arg-type]
+        ledger.append_trace(trace),
         ledger.get_trace("d1"),
         ledger.list_traces(),
         ledger.record_webhook_delivery("s", "d"),
@@ -138,7 +140,6 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
         ledger.list_rollback_audits(),
         ledger.append_gate_decision(gate_dec),
         ledger.list_gate_decisions(),
-        ledger.close(),
         gate_state.initialize(),
         gate_state.check_and_record_semantic_dedup(
             feed_id="f", entity_key="k", payload_hash="h", now=now, ttl_seconds=10
@@ -156,17 +157,14 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
         gate_state.increment_metric("f", "total"),
         gate_state.get_metrics("f"),
         gate_state.list_all_metrics(),
-        gate_state.close(),
         artifacts.put_bytes(b"abc"),
         artifacts.put_json({"a": 1}),
-        artifacts.get_bytes("sha256:0"),
-        artifacts.get_json("sha256:0"),
-        artifacts.exists("sha256:0"),
-        artifacts.verify("sha256:0"),
+        artifacts.get_bytes(valid_ref),
+        artifacts.get_json(valid_ref),
+        artifacts.exists(valid_ref),
+        artifacts.verify(valid_ref),
         bus.publish(evt),
         sandbox.provision("snap:1"),
-        sandbox.exec_script(handle, "echo hi"),
-        sandbox.run_regression_suite(handle),
         sandbox.destroy(handle),
         enforcer.deploy_shadow("c1", "rule"),
         enforcer.enforce("c1", "rule", token),
@@ -176,6 +174,10 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
     for coro in async_calls:
         with pytest.raises(AdapterNotConfiguredError):
             await coro
+
+    await graph.close()
+    await ledger.close()
+    await gate_state.close()
 
     async def _noop(_e: StateChangeEvent) -> None:
         return None
@@ -192,16 +194,11 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
             signer_identity="sec@x", key_id="k1", message=b"m", signature_hex="aa"
         )
 
-    with pytest.raises(AdapterNotConfiguredError):
-        metrics.increment("m.count", 1.0)
-    with pytest.raises(AdapterNotConfiguredError):
-        metrics.gauge("m.gauge", 1.0)
-    with pytest.raises(AdapterNotConfiguredError):
-        metrics.observe_histogram("m.hist", 1.0)
-    with pytest.raises(AdapterNotConfiguredError):
-        metrics.snapshot()
-    with pytest.raises(AdapterNotConfiguredError):
-        metrics.render_prometheus()
+    metrics.increment("m.count", 1.0)
+    metrics.gauge("m.gauge", 1.0)
+    metrics.observe_histogram("m.hist", 1.0)
+    assert metrics.snapshot().provider_id in {"aws_cloudwatch", "gcp_monitoring"}
+    assert "m_count" in metrics.render_prometheus()
     with pytest.raises(AdapterNotConfiguredError):
         metrics.flush()
     metrics.close()
