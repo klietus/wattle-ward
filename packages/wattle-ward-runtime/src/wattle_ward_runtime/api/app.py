@@ -153,6 +153,19 @@ def create_app(
     async def flush_gates() -> list[dict[str, Any]]:
         return await active_container.flush_debounced_feeds()
 
+    @app.get("/reachability/dependency")
+    async def check_dependency_reachability(
+        package: str,
+        ecosystem: str | None = None,
+        symbols: str | None = None,
+    ) -> dict[str, Any]:
+        symbol_list = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
+        return await active_container.check_dependency_reachability(
+            package_name=package,
+            ecosystem=ecosystem,
+            symbols=symbol_list,
+        )
+
     @app.post("/ci/regression-gate")
     async def ci_regression_gate(body: RegressionGateRequest) -> dict[str, Any]:
         report = await active_container.regression_gate_workflow.evaluate_release_candidate(

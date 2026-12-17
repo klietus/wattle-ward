@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from wattle_ward_core.domain.enums import DebounceMode, GateAction
+from wattle_ward_core.domain.enums import DebounceMode, GateAction, ReachabilityVerdict
 from wattle_ward_core.domain.ingestion import (
     DebouncePolicy,
     FeedEventEnvelope,
@@ -18,6 +18,7 @@ from wattle_ward_core.governance.rollback import ZeroAuthRollbackEngine
 from wattle_ward_core.ingestion.gate import FeedDecisionGateEngine
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
+from wattle_ward_core.ports.enrichment import RepoInspector
 from wattle_ward_core.ports.execution import (
     SandboxRunner,
 )
@@ -150,8 +151,14 @@ class WattleWardContainer:
             self.replay_engine,
         ) = self.registry.build_agents_and_replay(self.settings.sandbox_backend, cfg)
 
+        self.repo_inspector: RepoInspector | None = self.registry.build_repo_inspector(
+            self.settings.sandbox_backend, cfg
+        )
         self.enrichment_providers = self.registry.build_enrichment_providers(
-            self.settings.enrichment_provider_names()
+            self.settings.enrichment_provider_names(),
+            adapter_provider_name=self.settings.sandbox_backend,
+            config=cfg,
+            repo_inspector=self.repo_inspector,
         )
 
         # Core deterministic services
@@ -291,6 +298,69 @@ class WattleWardContainer:
             dispatched = await self._dispatch_gate_decision(decision)
             outputs.append({"decision": decision.model_dump(mode="json"), "dispatched": dispatched})
         return outputs
+
+    async def check_dependency_reachability(
+        self,
+        *,
+        package_name: str,
+        ecosystem: str | None = None,
+        symbols: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Answer 'which repos have this dependency?' and 'is this in use?' via RepoInspector."""
+        if self.repo_inspector is None:
+            return {
+                "package_name": package_name,
+                "scanned_repos": [],
+                "affected_repos": [],
+                "usage_locations": [],
+                "in_use": None,
+                "reachability_verdict": ReachabilityVerdict.UNKNOWN.value,
+                "summary": "No RepoInspector configured.",
+            }
+        repos = await self.repo_inspector.list_repositories()
+        if not repos:
+            return {
+                "package_name": package_name,
+                "scanned_repos": [],
+                "affected_repos": [],
+                "usage_locations": [],
+                "in_use": None,
+                "reachability_verdict": ReachabilityVerdict.UNKNOWN.value,
+                "summary": "No repositories configured (set WATTLE_REPO_ROOTS).",
+            }
+        matches = await self.repo_inspector.find_dependency_in_repos(
+            package_name, ecosystem=ecosystem
+        )
+        usages = []
+        matched_repo_ids = sorted({m.repo_id for m in matches})
+        for repo_id in matched_repo_ids:
+            usages.extend(
+                await self.repo_inspector.find_symbol_usages(repo_id, package_name, symbols=symbols)
+            )
+        prod_manifests = [m for m in matches if not m.is_dev_only]
+        prod_usages = [u for u in usages if not u.in_test_code]
+        prod_calls = [u for u in prod_usages if u.usage_kind == "call"]
+
+        if (
+            not matches
+            or (not prod_manifests and not prod_usages)
+            or not prod_usages
+            or (symbols and not prod_calls)
+        ):
+            in_use = False
+            verdict = ReachabilityVerdict.UNREACHABLE
+        else:
+            in_use = True
+            verdict = ReachabilityVerdict.REACHABLE
+
+        return {
+            "package_name": package_name,
+            "scanned_repos": repos,
+            "affected_repos": [m.model_dump(mode="json") for m in matches],
+            "usage_locations": [u.model_dump(mode="json") for u in usages],
+            "in_use": in_use,
+            "reachability_verdict": verdict.value,
+        }
 
     async def _dispatch_gate_decision(self, decision: GateDecision) -> list[dict[str, Any]]:
         if decision.action not in {GateAction.ROUTE, GateAction.ESCALATE}:

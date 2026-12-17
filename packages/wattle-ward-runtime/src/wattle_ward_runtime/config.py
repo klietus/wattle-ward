@@ -46,7 +46,10 @@ class WattleWardSettings(BaseSettings):
     jev_timeout_ms: int = Field(default=600, ge=10, le=30000)
 
     # Enrichment providers enabled (comma-separated entry-point names)
-    enrichment_providers: str = "cve_research,graph_context"
+    enrichment_providers: str = "cve_research,code_reachability,graph_context"
+    osv_endpoint: str = "https://api.osv.dev"
+    osv_timeout_s: float = Field(default=5.0, ge=0.1, le=60.0)
+    repo_roots: str = ""
 
     # Reactive bus & governance settings
     max_hops: int = 8
@@ -63,7 +66,13 @@ class WattleWardSettings(BaseSettings):
             "jev_model_version": self.jev_model_version,
             "jev_api_key": self.jev_api_key,
             "jev_timeout_ms": self.jev_timeout_ms,
+            "osv_endpoint": self.osv_endpoint,
+            "osv_timeout_s": self.osv_timeout_s,
+            "repo_roots": self.repo_root_paths(),
         }
+
+    def repo_root_paths(self) -> list[str]:
+        return [p.strip() for p in self.repo_roots.split(",") if p.strip()]
 
     def enrichment_provider_names(self) -> list[str]:
         return [name.strip() for name in self.enrichment_providers.split(",") if name.strip()]

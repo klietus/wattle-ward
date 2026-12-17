@@ -106,6 +106,10 @@ Software engineers run `wattle-ward mcp --mode readonly --transport stdio` from 
 - **Compensating Controls**: `verify_compensating_controls(service_id="svc:payments-ingress", cwe_id="CWE-89")` → returns active controls, shadow vs. enforced state, and p99 latency impact.
 - **Deployment Provenance**: `get_deployment_lineage(commit_sha="9f83ab28", env="env:prod-us-west")` → maps git commits to running deployments, feature flags, PRs, and security oracles.
 - **Audit Automated Verdicts ("Check My Work")**: `inspect_reasoning_trace(decision_id="dec-...")` → shows the exact graph nodes, attributes, and SHA-256 proof hash that produced a P0/P1 priority or `not_applicable` verdict. Fixing a stale node in the graph deterministically updates the verdict without prompt engineering.
+- **Dependency Reachability ("Which repos have this dependency & is it in use?")**:
+  - MCP: `check_dependency_reachability(package_name="PyYAML", ecosystem="PyPI", symbols=["load"])`
+  - HTTP: `GET /reachability/dependency?package=PyYAML&ecosystem=PyPI&symbols=load`
+  - Returns exact matched repos, manifest paths & version specs, `file:line` AST import/call-site locations (separating production vs. test code), and an objective `in_use: true | false` verdict.
 - **Morning Standup Changelog**: `get_posture_changelog(since_timestamp="2026-12-16T00:00:00Z")` → returns all new findings, merged remediations, retired stopgaps, and rollbacks since yesterday.
 
 ---

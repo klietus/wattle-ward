@@ -159,6 +159,11 @@ async def test_fastapi_hmac_webhooks_ci_gate_and_zero_auth_rollback(tmp_path: Pa
             assert ci_resp.status_code == 200
             assert ci_resp.json()["passed"] is True
 
+            # Dependency reachability query endpoint
+            reach_resp = await client.get("/reachability/dependency?package=pyyaml&symbols=load")
+            assert reach_resp.status_code == 200
+            assert reach_resp.json()["package_name"] == "pyyaml"
+
 
 async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> None:
     settings = WattleWardSettings(data_dir=str(tmp_path), enable_reactive_workflows=False)
@@ -169,8 +174,9 @@ async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> 
         ro_tools = {t.name for t in await ro_mcp.list_tools()}
         full_tools = {t.name for t in await full_mcp.list_tools()}
 
-        assert len(ro_tools) == 7
-        assert len(full_tools) == 12
+        assert len(ro_tools) == 8
+        assert len(full_tools) == 13
+        assert "check_dependency_reachability" in ro_tools
         assert "abort_mitigation_rollback" not in ro_tools
         assert "submit_attestation" not in ro_tools
         assert {
@@ -224,6 +230,10 @@ async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> 
             "get_deployment_lineage", {"commit_sha": "abc", "env": "prod"}
         )
         assert dep_lin is not None
+        reach_res = await ro_mcp.call_tool(
+            "check_dependency_reachability", {"package_name": "pyyaml"}
+        )
+        assert reach_res is not None
         missing_trace = await ro_mcp.call_tool(
             "inspect_reasoning_trace", {"decision_id": "missing"}
         )

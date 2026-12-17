@@ -51,6 +51,34 @@ class EnrichmentRequest(BaseModel):
     raw_payload_ref: str | None = None
 
 
+class RepoDependencyMatch(BaseModel):
+    """Manifest-level proof that a repository declares a target dependency."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    repo_id: str
+    service_id: str | None = None
+    manifest_path: str
+    package_name: str
+    ecosystem: str = "unknown"
+    version_spec: str = ""
+    is_dev_only: bool = False
+
+
+class CodeUsageLocation(BaseModel):
+    """File-and-line proof of whether a dependency or vulnerable symbol is imported/called."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    repo_id: str
+    file_path: str
+    line_number: int = Field(ge=1)
+    symbol: str
+    usage_kind: str = "import"  # import | call | reference
+    in_test_code: bool = False
+    snippet: str = ""
+
+
 class EnrichmentResult(BaseModel):
     """Typed proposal emitted by an EnrichmentProvider (never directly mutates graph state)."""
 
@@ -64,10 +92,15 @@ class EnrichmentResult(BaseModel):
     cvss_score: float | None = Field(default=None, ge=0.0, le=10.0)
     epss_score: float | None = Field(default=None, ge=0.0, le=1.0)
     in_kev: bool = False
+    affected_package: str | None = None
+    affected_ecosystem: str | None = None
     affected_versions: list[str] = Field(default_factory=list)
     patched_versions: list[str] = Field(default_factory=list)
     affected_symbols: list[str] = Field(default_factory=list)
     reachability_verdict: ReachabilityVerdict = ReachabilityVerdict.UNKNOWN
+    in_use: bool | None = None
+    affected_repos: list[RepoDependencyMatch] = Field(default_factory=list)
+    usage_locations: list[CodeUsageLocation] = Field(default_factory=list)
     repro_hypotheses: list[ReproHypothesis] = Field(default_factory=list)
     evidence_sources: list[EvidenceSourceRef] = Field(default_factory=list)
     raw_evidence: dict[str, Any] = Field(default_factory=dict)
@@ -83,6 +116,9 @@ class EnrichmentOutcome(BaseModel):
     vulnerability_node_id: str
     final_status: EnrichmentStatus
     reachability_verdict: ReachabilityVerdict
+    in_use: bool | None = None
+    affected_repos: list[RepoDependencyMatch] = Field(default_factory=list)
+    usage_locations: list[CodeUsageLocation] = Field(default_factory=list)
     providers_executed: list[str]
     stored_artifact_refs: list[str]
     repro_hypotheses: list[ReproHypothesis]

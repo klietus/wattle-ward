@@ -19,6 +19,8 @@ local = "wattle_ward_local.provider:LocalAdapterProvider"
 
 [project.entry-points."wattle_ward.enrichment_providers"]
 cve_research = "wattle_ward_local.enrichment_providers:DeterministicCVEResearchProvider"
+osv_live = "wattle_ward_local.osv_enrichment:OSVLiveEnrichmentProvider"
+code_reachability = "wattle_ward_local.code_reachability:CodeReachabilityEnrichmentProvider"
 graph_context = "wattle_ward_local.enrichment_providers:GraphContextEnrichmentProvider"
 
 [tool.hatch.build.targets.wheel]

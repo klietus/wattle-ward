@@ -129,6 +129,19 @@ def build_mcp_server(
         events = await container.ledger_store.list_events(since=since_dt)
         return [e.model_dump(mode="json") for e in events]
 
+    @mcp.tool()
+    async def check_dependency_reachability(
+        package_name: str,
+        ecosystem: str | None = None,
+        symbols: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Answer 'which repos have this dependency?' and 'is this in use?' via AST/manifest scan."""
+        return await container.check_dependency_reachability(
+            package_name=package_name,
+            ecosystem=ecosystem,
+            symbols=symbols,
+        )
+
     # ------------------------------------------------------------------
     # Full AppSec Operational & Governance Tools (ONLY in --mode full)
     # ------------------------------------------------------------------

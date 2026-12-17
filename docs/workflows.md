@@ -47,11 +47,12 @@ Every external webhook (`/webhooks/findings`, `/webhooks/github`, `/webhooks/doc
 ## Workflow 2: Vulnerability Intake & Enrichment (`services/intake.py`, `workflows/enrichment.py`)
 
 1. **`VulnerabilityIntakeService`**: Computes a deterministic structural `dedup_fingerprint` over `(affected_service, endpoint_id, cve_id, cwe_id, affected_package)` under `MutatorPrincipal.INTAKE_AGENT`. Duplicates return the existing node; novel findings mint a UUIDv7 `VulnerabilityNode` (`enrichment_status=pending`).
-2. **`EnrichmentWorkflow`**:
-   - Dispatches all registered `EnrichmentProvider` plugins matching `vuln.source_type`.
-   - Persists raw advisory/research snapshots immutably to `ArtifactStore` (CAS).
-   - Cross-checks applicability and patched versions against live `DeploymentNode`s in the Symbolic Graph.
-   - Commits **only** enrichment fields (`enrichment_status`, `cwe_id`, `cwe_severity`, `repro_hypotheses`, `enrichment_artifact_refs`, `reachability_verdict`) under `MutatorPrincipal.ENRICHMENT_PIPELINE` (strictly barred from modifying `repro_status`).
+2. **`EnrichmentWorkflow` (Ordered Enrichment Chaining)**:
+   - Dispatches matching `EnrichmentProvider` plugins in order: advisory providers (`osv_live`, `cve_research`) populate `affected_package`, `affected_ecosystem`, `patched_versions`, and `affected_symbols` first, then pass those discovered attributes straight into `code_reachability` and `graph_context`.
+   - `code_reachability` scans configured repositories (`RepoInspector`) to answer **"which repos have this dependency?"** and **"is it actually in use in production code (vs. unused or test-only)?"** via Python AST and manifest/source analysis.
+   - Persists raw advisory and reachability evidence immutably to `ArtifactStore` (CAS).
+   - Cross-checks applicability, patched versions, and code reachability against live `DeploymentNode`s; marks unused/test-only or patched dependencies `not_applicable` (`ENRICHMENT_DEPENDENCY_NOT_IN_USE_SKIP_REPRO`) to avoid wasting sandbox budget.
+   - Commits **only** enrichment fields (`enrichment_status`, `cwe_id`, `cwe_severity`, `affected_package`, `affected_repos`, `dependency_in_use`, `repro_hypotheses`, `enrichment_artifact_refs`, `reachability_verdict`) under `MutatorPrincipal.ENRICHMENT_PIPELINE` (strictly barred from modifying `repro_status`).
    - Persists a verifiable `ReasoningTrace` ("Check My Work") and re-runs `BlastRadiusScorer` when `validated`.
 
 ---

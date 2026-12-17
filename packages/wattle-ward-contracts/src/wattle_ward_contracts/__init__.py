@@ -2,7 +2,10 @@
 
 from wattle_ward_contracts.artifacts_contract import ArtifactStoreContractSuite
 from wattle_ward_contracts.bus_contract import EventBusContractSuite
-from wattle_ward_contracts.enrichment_contract import EnrichmentProviderContractSuite
+from wattle_ward_contracts.enrichment_contract import (
+    EnrichmentProviderContractSuite,
+    RepoInspectorContractSuite,
+)
 from wattle_ward_contracts.gate_contract import (
     CalibratedDecisionModelContractSuite,
     GateStateStoreContractSuite,
@@ -25,5 +28,6 @@ __all__ = [
     "GraphStoreContractSuite",
     "KeyVerifierContractSuite",
     "LedgerStoreContractSuite",
+    "RepoInspectorContractSuite",
     "SandboxRunnerContractSuite",
 ]

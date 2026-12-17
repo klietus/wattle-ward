@@ -7,7 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
-from wattle_ward_core.ports.enrichment import EnrichmentProvider
+from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import (
     DefenseAgent,
     RemediationAgent,
@@ -81,14 +81,46 @@ class ProviderRegistry:
             )
         return self._adapters[name]
 
-    def build_enrichment_providers(self, names: list[str]) -> list[EnrichmentProvider]:
+    def build_repo_inspector(
+        self,
+        provider_name: str,
+        config: dict[str, Any],
+    ) -> RepoInspector | None:
+        provider = self.get_adapter_provider(provider_name)
+        builder = getattr(provider, "build_repo_inspector", None)
+        if callable(builder):
+            inspector: RepoInspector = builder(config)
+            return inspector
+        return None
+
+    def build_enrichment_providers(
+        self,
+        names: list[str],
+        *,
+        adapter_provider_name: str = "local",
+        config: dict[str, Any] | None = None,
+        repo_inspector: RepoInspector | None = None,
+    ) -> list[EnrichmentProvider]:
         providers: list[EnrichmentProvider] = []
+        adapter_provider = self._adapters.get(adapter_provider_name)
+        custom_builder = (
+            getattr(adapter_provider, "build_enrichment_provider", None)
+            if adapter_provider is not None
+            else None
+        )
+        cfg = config or {}
+
         for name in names:
             if name not in self._enrichment_factories:
                 raise KeyError(
                     f"Enrichment provider '{name}' is not installed/registered. "
                     f"Available: {', '.join(self.list_enrichment_providers()) or '(none)'}"
                 )
+            if callable(custom_builder):
+                configured = custom_builder(name, cfg, repo_inspector)
+                if configured is not None:
+                    providers.append(configured)
+                    continue
             factory = self._enrichment_factories[name]
             instance = factory() if callable(factory) else factory
             providers.append(instance)

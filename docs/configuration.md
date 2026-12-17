@@ -48,7 +48,10 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_JEV_MODEL_VERSION` | `systemone` | Default model version label (overridden in logs by Jev's returned pinned version). |
 | `WATTLE_JEV_API_KEY` | *(unset)* | TypeSafe AI API key sent via `Authorization: Bearer <key>`. |
 | `WATTLE_JEV_TIMEOUT_MS` | `600` | Inference timeout (10–30000 ms; Jev typical hot-path latency is 70–500 ms). On timeout/error, `FeedDecisionGateEngine` fails safe to `fallback_action`. |
-| `WATTLE_ENRICHMENT_PROVIDERS` | `cve_research,graph_context` | Comma-separated entry-point names from `wattle_ward.enrichment_providers`. |
+| `WATTLE_ENRICHMENT_PROVIDERS` | `cve_research,code_reachability,graph_context` | Comma-separated entry-point names from `wattle_ward.enrichment_providers` (add `osv_live` for live `api.osv.dev` queries). |
+| `WATTLE_OSV_ENDPOINT` | `https://api.osv.dev` | Base URL for `OSVLiveEnrichmentProvider` (`/v1/vulns/{id}` and `/v1/query`). |
+| `WATTLE_OSV_TIMEOUT_S` | `5.0` | HTTP timeout (seconds) for live OSV advisory lookups. |
+| `WATTLE_REPO_ROOTS` | *(unset)* | Comma-separated local repository paths scanned by `LocalFilesystemRepoInspector` / `code_reachability` (e.g., `/repos/payments,/repos/checkout`). |
 
 ---
 

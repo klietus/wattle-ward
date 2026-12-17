@@ -8,7 +8,7 @@ from typing import Any
 
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
-from wattle_ward_core.ports.enrichment import EnrichmentProvider
+from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import (
     DefenseAgent,
     RemediationAgent,
@@ -21,6 +21,10 @@ from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateS
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 
+from wattle_ward_local.code_reachability import (
+    CodeReachabilityEnrichmentProvider,
+    LocalFilesystemRepoInspector,
+)
 from wattle_ward_local.decision_models import (
     DeterministicRuleDecisionModel,
     JevDecisionModelConfig,
@@ -40,6 +44,7 @@ from wattle_ward_local.mock_agents import (
     DeterministicSynthesisAgent,
     LocalTrafficReplayEngine,
 )
+from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
@@ -127,11 +132,38 @@ class LocalAdapterProvider:
     def build_replay_engine(self, config: dict[str, Any]) -> TrafficReplayEngine:
         return LocalTrafficReplayEngine()
 
+    def build_repo_inspector(self, config: dict[str, Any]) -> RepoInspector:
+        raw_roots = config.get("repo_roots") or []
+        if isinstance(raw_roots, str):
+            paths = [Path(p.strip()) for p in raw_roots.split(",") if p.strip()]
+        else:
+            paths = [Path(p) for p in raw_roots if str(p).strip()]
+        return LocalFilesystemRepoInspector(paths)
+
+    def build_enrichment_provider(
+        self,
+        name: str,
+        config: dict[str, Any],
+        repo_inspector: RepoInspector | None = None,
+    ) -> EnrichmentProvider | None:
+        if name == "osv_live":
+            osv_cfg = OSVProviderConfig(
+                base_url=str(config.get("osv_endpoint", "https://api.osv.dev")),
+                timeout_s=float(config.get("osv_timeout_s", 5.0)),
+            )
+            return OSVLiveEnrichmentProvider(osv_cfg)
+        if name == "code_reachability":
+            return CodeReachabilityEnrichmentProvider(
+                inspector=repo_inspector or self.build_repo_inspector(config)
+            )
+        return None
+
     def build_default_enrichment_providers(
         self, config: dict[str, Any]
     ) -> list[EnrichmentProvider]:
         return [
             DeterministicCVEResearchProvider(),
+            CodeReachabilityEnrichmentProvider(inspector=self.build_repo_inspector(config)),
             GraphContextEnrichmentProvider(),
         ]
 

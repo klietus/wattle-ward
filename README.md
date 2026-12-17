@@ -16,7 +16,7 @@ Wattle Ward enforces a strict **Neuro-Symbolic Separation of Concerns** and **Op
 | [`docs/installation.md`](docs/installation.md) | `uv` workspace setup, selective package installs (`[local\|aws\|gcp]`), single-image Docker & Compose hosting, Claude MCP setup |
 | [`docs/configuration.md`](docs/configuration.md) | Complete `WATTLE_*` environment variable reference, per-port backend selection, Jev config, `FeedGateCalibration`, SaaS staging target config, AWS/GCP config models |
 | [`docs/architecture.md`](docs/architecture.md) | 6-package dependency DAG, Self-Hosted Snapshot vs. SaaS Remote Staging topologies, 12 per-node schemas + upcasters, Mutation Matrix, concurrency & outbox guarantees |
-| [`docs/providers.md`](docs/providers.md) | All 14 `Protocol` ports, Local/AWS/GCP matrix, Jev wire contract, Enrichment Providers, SaaS staging runner pattern, writing & contract-testing custom providers |
+| [`docs/providers.md`](docs/providers.md) | All 15 `Protocol` ports, Local/AWS/GCP matrix, Jev wire contract, Live OSV & Code Reachability Enrichment Providers, SaaS staging runner pattern, writing & contract-testing custom providers |
 | [`docs/workflows.md`](docs/workflows.md) | All 7 deterministic workflows (Feed Gate, Intake & Enrichment, Two-Stage Verification, Mitigation & HITL, Code Remediation, Naked Repro & CI Regression Gate, Zero-Auth Rollback) + reactive bus subscriptions |
 | [`docs/use-cases.md`](docs/use-cases.md) | End-to-end operational scenarios with concrete HTTP, CLI, and MCP (`readonly` & `full`) examples |
 | [`docs/system-design.md`](docs/system-design.md) | Source technical specification & cloud reference architectures (AWS Option A & GCP Option B) |
@@ -28,9 +28,9 @@ Wattle Ward enforces a strict **Neuro-Symbolic Separation of Concerns** and **Op
 
 | Package | Role |
 |---|---|
-| `packages/wattle-ward-core` | Pure-Python domain (`pydantic` + `uuid6` only), 12 per-node schema files, canonical hashing, Mutation Matrix, 14 `Protocol` ports, calibrated feed gates, services, workflows, governance, and watchers |
-| `packages/wattle-ward-contracts` | 10 reusable `pytest` port contract test suites for all storage, bus, gate-state, decision-model, enrichment, sandbox, and security adapters |
-| `packages/wattle-ward-local` | Local/Docker adapters (SQLite WAL graph/ledger/gate-state, Local WORM CAS, memory bus, subprocess sandbox, Ed25519 keys, local & Jev HTTP decision models, CVE enrichment providers) |
+| `packages/wattle-ward-core` | Pure-Python domain (`pydantic` + `uuid6` only), 12 per-node schema files, canonical hashing, Mutation Matrix, 15 `Protocol` ports, calibrated feed gates, services, workflows, governance, and watchers |
+| `packages/wattle-ward-contracts` | 11 reusable `pytest` port contract test suites for all storage, bus, gate-state, decision-model, enrichment, repo-inspector, sandbox, and security adapters |
+| `packages/wattle-ward-local` | Local/Docker adapters (SQLite WAL graph/ledger/gate-state, Local WORM CAS, memory bus, subprocess sandbox, Ed25519 keys, local & Jev HTTP decision models, live OSV advisory & AST/manifest code-reachability enrichment providers) |
 | `packages/wattle-ward-aws` | AWS Option A typed configs & `Protocol`-compliant adapter stubs (Neptune, DynamoDB, S3 Object Lock, EventBridge/MSK, Firecracker, KMS, WAF) |
 | `packages/wattle-ward-gcp` | GCP Option B typed configs & `Protocol`-compliant adapter stubs (Spanner, Firestore, GCS WORM, Pub/Sub, gVisor GCE, Cloud KMS, Cloud Armor) |
 | `packages/wattle-ward-runtime` | 12-factor `WattleWardSettings`, entry-point `ProviderRegistry`, DI container, FastAPI API (HMAC webhooks, CI gate, zero-auth rollback), official MCP server (`--mode readonly\|full`), and CLI |

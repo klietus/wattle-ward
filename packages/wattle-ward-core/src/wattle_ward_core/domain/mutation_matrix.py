@@ -200,6 +200,9 @@ MUTATION_MATRIX: dict[NodeType, NodeMutationRule] = {
                     "cwe_id",
                     "cwe_severity",
                     "target_snapshot_id",
+                    "affected_package",
+                    "affected_repos",
+                    "dependency_in_use",
                     "extensions",
                 }
             ),

@@ -13,7 +13,8 @@ Wattle Ward isolates every infrastructure, execution, model, and research depend
 | **Storage** | `ArtifactStore` | `LocalCASArtifactStore` (WORM SHA-256) | `S3ObjectLockArtifactStore` | `GCSWormArtifactStore` |
 | **Ingestion** | `GateStateStore` | `SQLiteGateStateStore` (debounce + TTL) | `DynamoDBGateStateStore` | `FirestoreGateStateStore` |
 | **Ingestion** | `CalibratedDecisionModel` | `DeterministicRuleDecisionModel` & `JevHTTPDecisionModel` | Pluggable (`local` \| `jev` \| custom) | Pluggable (`local` \| `jev` \| custom) |
-| **Enrichment** | `EnrichmentProvider` | `DeterministicCVEResearchProvider`, `GraphContextEnrichmentProvider`, `AgenticCVEResearchProvider` (stub) | Pluggable (`wattle_ward.enrichment_providers`) | Pluggable (`wattle_ward.enrichment_providers`) |
+| **Enrichment** | `EnrichmentProvider` | `OSVLiveEnrichmentProvider` (live `api.osv.dev`), `CodeReachabilityEnrichmentProvider` (AST/manifest), `DeterministicCVEResearchProvider`, `GraphContextEnrichmentProvider`, `AgenticCVEResearchProvider` (stub) | Pluggable (`wattle_ward.enrichment_providers`) | Pluggable (`wattle_ward.enrichment_providers`) |
+| **Enrichment** | `RepoInspector` | `LocalFilesystemRepoInspector` (Python AST + `pyproject.toml`, `requirements*.txt`, `package.json`, `go.mod`, `Cargo.toml`) | Pluggable (GitHub / Sourcegraph / CodeCommit) | Pluggable (GitHub / Sourcegraph / Cloud Source) |
 | **Messaging** | `EventBus` | `InMemoryAsyncEventBus` (dedup + DLQ) | `EventBridgeMSKEventBus` | `PubSubEventBus` |
 | **Execution** | `SandboxRunner` | `SubprocessSandboxRunner` | `FirecrackerEC2SandboxRunner` | `GVisorGCESandboxRunner` |
 | **Neural Plane** | `SynthesisAgent` | `DeterministicSynthesisAgent` | Pluggable LLM provider | Pluggable LLM provider |
@@ -125,9 +126,11 @@ class EnrichmentProvider(Protocol):
 ```
 
 - **Built-In Providers**:
-  - `cve_research` (`DeterministicCVEResearchProvider`): handles `cve` and `sca`, checks version/patched ranges, emits `ReproHypothesis` + raw advisory evidence.
-  - `graph_context` (`GraphContextEnrichmentProvider`): handles all source types, enriches from live `ServiceNode` / `EndpointNode` / `DeploymentNode` / `ThreatModelNode` topology.
-  - `AgenticCVEResearchProvider` (stub): template for wiring an LLM agent with read-only NVD/OSV/GHSA and repo-search tools.
+  - `osv_live` (`OSVLiveEnrichmentProvider`): live HTTP client querying Google's unauthenticated OSV API (`https://api.osv.dev/v1/vulns/{cve_id}` and `/v1/query`) for CVE/GHSA advisories, CWE/CVSS, `affected_package`, `patched_versions`, `affected_symbols`, and raw CAS evidence.
+  - `code_reachability` (`CodeReachabilityEnrichmentProvider` + `RepoInspector`): scans configured repositories (`WATTLE_REPO_ROOTS`) across Python (`pyproject.toml`, `requirements*.txt` + real Python `ast` import/call-site analysis), JS/TS (`package.json`), Go (`go.mod`), and Rust (`Cargo.toml`) to answer **"which repos have this dependency?"** and **"is this in use in production code?"**.
+  - `cve_research` (`DeterministicCVEResearchProvider`): offline deterministic CVE/SCA catalog for air-gapped dev & tests.
+  - `graph_context` (`GraphContextEnrichmentProvider`): enriches from live `ServiceNode` / `EndpointNode` / `DeploymentNode` / `ThreatModelNode` topology.
+  - `AgenticCVEResearchProvider` (stub): template for wiring an LLM agent with read-only advisory and repo-search tools.
 - **Registration**: Declare `[project.entry-points."wattle_ward.enrichment_providers"]` in your plugin's `pyproject.toml` and include its name in `WATTLE_ENRICHMENT_PROVIDERS`.
 
 ---

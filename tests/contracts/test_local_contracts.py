@@ -17,16 +17,21 @@ from wattle_ward_contracts import (
     GraphStoreContractSuite,
     KeyVerifierContractSuite,
     LedgerStoreContractSuite,
+    RepoInspectorContractSuite,
     SandboxRunnerContractSuite,
 )
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
-from wattle_ward_core.ports.enrichment import EnrichmentProvider
+from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import SandboxRunner
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
+from wattle_ward_local.code_reachability import (
+    CodeReachabilityEnrichmentProvider,
+    LocalFilesystemRepoInspector,
+)
 from wattle_ward_local.decision_models import (
     DeterministicRuleDecisionModel,
     JevDecisionModelConfig,
@@ -40,6 +45,7 @@ from wattle_ward_local.enrichment_providers import (
 from wattle_ward_local.local_cas import LocalCASArtifactStore
 from wattle_ward_local.memory_bus import InMemoryAsyncEventBus
 from wattle_ward_local.memory_enforcer import InMemoryEdgeEnforcer
+from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
@@ -144,6 +150,46 @@ class TestGraphContextEnrichmentContract(EnrichmentProviderContractSuite):
     @pytest.fixture
     def enrichment_provider(self) -> EnrichmentProvider:
         return GraphContextEnrichmentProvider()
+
+
+class TestOSVLiveEnrichmentContract(EnrichmentProviderContractSuite):
+    @pytest.fixture
+    def enrichment_provider(self) -> EnrichmentProvider:
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "id": "OSV-2026-0812",
+                    "aliases": ["CVE-2026-0812"],
+                    "database_specific": {"cwe_ids": ["CWE-89"], "severity": "HIGH"},
+                    "affected": [{"package": {"name": "payments-parser", "ecosystem": "PyPI"}}],
+                },
+            )
+
+        return OSVLiveEnrichmentProvider(
+            OSVProviderConfig(),
+            transport=httpx.MockTransport(_handler),
+        )
+
+
+class TestCodeReachabilityEnrichmentContract(EnrichmentProviderContractSuite):
+    @pytest.fixture
+    def enrichment_provider(self, tmp_path: Path) -> EnrichmentProvider:
+        repo = tmp_path / "sample-repo"
+        repo.mkdir()
+        (repo / "requirements.txt").write_text("payments-parser==1.2.0\n", encoding="utf-8")
+        (repo / "app.py").write_text("import payments_parser\n", encoding="utf-8")
+        return CodeReachabilityEnrichmentProvider(LocalFilesystemRepoInspector([repo]))
+
+
+class TestLocalRepoInspectorContract(RepoInspectorContractSuite):
+    @pytest.fixture
+    def repo_inspector(self, tmp_path: Path) -> RepoInspector:
+        repo = tmp_path / "sample-repo"
+        repo.mkdir()
+        (repo / "requirements.txt").write_text("PyYAML==5.3.1\n", encoding="utf-8")
+        (repo / "app.py").write_text("import yaml\nyaml.load('x: 1')\n", encoding="utf-8")
+        return LocalFilesystemRepoInspector([repo])
 
 
 class TestLocalEventBusContract(EventBusContractSuite):
