@@ -1,0 +1,161 @@
+# Configuration Guide
+
+Wattle Ward uses 12-factor configuration via `WattleWardSettings` (`packages/wattle-ward-runtime/src/wattle_ward_runtime/config.py`). All settings can be supplied via environment variables prefixed with `WATTLE_` or a local `.env` file (never commit `.env`).
+
+---
+
+## Core Runtime Settings
+
+| Environment Variable | Default | Description |
+|---|---|---|
+| `WATTLE_ENV` | `dev` | Runtime environment (`dev`, `staging`, `prod`). Outside `dev`, `WATTLE_WEBHOOK_SECRET` is mandatory for `/webhooks/*`. |
+| `WATTLE_HOST` | `127.0.0.1` | Bind address for `wattle-ward serve` (set to `0.0.0.0` in containers). |
+| `WATTLE_PORT` | `8000` | Listen port for `wattle-ward serve`. |
+| `WATTLE_DATA_DIR` | `<tempdir>/wattle-ward` | Local directory for SQLite WAL DB (`wattle_ward.db`) and WORM CAS (`cas/`). Use `:memory:` for ephemeral runs/tests. |
+| `WATTLE_WEBHOOK_SECRET` | *(unset)* | Shared HMAC-SHA256 secret verifying `X-Wattle-Signature-256` / `X-Hub-Signature-256` on `/webhooks/*`. Ignored on `/emergency/rollback/{vuln_id}` (intentionally zero-auth). |
+| `WATTLE_MCP_MODE` | `readonly` | Default MCP privilege scope (`readonly` = 7 query tools, `full` = all 12 tools). Overridden by `--mode`. |
+| `WATTLE_MAX_HOPS` | `8` | Maximum reactive `EventBus` cascade hops before `LoopLimitExceededError` halts recursion. |
+| `WATTLE_HITL_TOKEN_TTL_SECONDS` | `3600` | Expiry window (seconds) for Ed25519 HITL enforcement signing challenges and tokens. |
+| `WATTLE_ENABLE_REACTIVE_WORKFLOWS` | `true` | Automatically registers default reactive workflow subscriptions on startup. |
+
+---
+
+## Per-Port Backend Selection
+
+Every infrastructure port can be swapped independently via environment variables. Available providers are discovered from installed `wattle_ward.adapters` entry points (`local`, `aws`, `gcp`, or custom packages):
+
+| Environment Variable | Default | Supported Values |
+|---|---|---|
+| `WATTLE_GRAPH_BACKEND` | `local` | `local` (SQLite), `aws` (Neptune), `gcp` (Spanner), or custom |
+| `WATTLE_LEDGER_BACKEND` | `local` | `local` (SQLite), `aws` (DynamoDB), `gcp` (Firestore), or custom |
+| `WATTLE_ARTIFACTS_BACKEND` | `local` | `local` (Local CAS), `aws` (S3 Object Lock), `gcp` (GCS WORM), or custom |
+| `WATTLE_GATE_STATE_BACKEND` | `local` | `local` (SQLite), `aws` (DynamoDB), `gcp` (Firestore), or custom |
+| `WATTLE_BUS_BACKEND` | `local` | `local` (In-Memory Async), `aws` (EventBridge/MSK), `gcp` (Pub/Sub), or custom |
+| `WATTLE_SANDBOX_BACKEND` | `local` | `local` (Subprocess), `aws` (Firecracker EC2), `gcp` (gVisor GCE), or custom (e.g., Docker / SaaS staging runner) |
+| `WATTLE_KEY_VERIFIER_BACKEND` | `local` | `local` (Ed25519 Registry), `aws` (AWS KMS), `gcp` (Cloud KMS), or custom |
+| `WATTLE_ENFORCER_BACKEND` | `local` | `local` (In-Memory), `aws` (AWS WAF/Envoy), `gcp` (Cloud Armor), or custom |
+
+---
+
+## Calibrated Decision Model (Jev) & Enrichment Providers
+
+| Environment Variable | Default | Description |
+|---|---|---|
+| `WATTLE_DECISION_MODEL_PROVIDER` | `local` | Adapter package providing the decision model factory. |
+| `WATTLE_DECISION_MODEL_BACKEND` | `local` | `local` (`DeterministicRuleDecisionModel`) or `jev` (`JevHTTPDecisionModel`). |
+| `WATTLE_JEV_ENDPOINT` | `https://api.typesafe.ai/v1/systemone` | TypeSafe AI System One endpoint (or `https://api.us.typesafe.ai/v1/systemone` for US-only processing). |
+| `WATTLE_JEV_MODEL_ID` | `jev-latest` | Jev model ID (`jev-latest` or pinned version e.g. `jev-1.16.0`). |
+| `WATTLE_JEV_MODEL_VERSION` | `systemone` | Default model version label (overridden in logs by Jev's returned pinned version). |
+| `WATTLE_JEV_API_KEY` | *(unset)* | TypeSafe AI API key sent via `Authorization: Bearer <key>`. |
+| `WATTLE_JEV_TIMEOUT_MS` | `600` | Inference timeout (10–30000 ms; Jev typical hot-path latency is 70–500 ms). On timeout/error, `FeedDecisionGateEngine` fails safe to `fallback_action`. |
+| `WATTLE_ENRICHMENT_PROVIDERS` | `cve_research,graph_context` | Comma-separated entry-point names from `wattle_ward.enrichment_providers`. |
+
+---
+
+## Per-Feed Gate Calibration (`FeedGateCalibration`)
+
+Each ingestion feed (`cve_findings`, `github_pr`, `docs_as_code`, `jira_project`, `deployments`, `policy_controls`) is governed by a declarative `FeedGateCalibration` policy (`wattle_ward_core.domain.ingestion`):
+
+```python
+FeedGateCalibration(
+    feed_id="github_pr",
+    calibration_version="gh-v2",
+    max_event_age_seconds=3600,       # Reject stale/replayed payloads
+    dedup_ttl_seconds=300,            # Semantic payload hash dedup window
+    debounce=DebouncePolicy(
+        mode=DebounceMode.COALESCE,   # none | leading | trailing | coalesce
+        window_ms=5000,               # Quiet window before flush
+        max_wait_ms=15000,            # Hard upper bound on coalescing delay
+    ),
+    confidence_floor=0.75,            # Below this -> fail safe to fallback_action
+    allow_drop_below=0.90,            # Never drop unless model confidence >= 0.90
+    fallback_action=GateAction.ROUTE, # Fail-safe verdict on uncertainty/timeout
+    default_route_targets=["watcher:github_pr"],
+    required_payload_fields=["repo", "pr_number"],
+    bypass_predicates={"status": ["merged"]},  # Immediately bypass debounce
+)
+```
+
+> **Operational Asymmetry Rule**: Emergency rollback (`/emergency/rollback/{vuln_id}` and MCP `abort_mitigation_rollback`) **never** passes through `FeedDecisionGateEngine` or HMAC auth, ensuring `<100ms` reversal even during feed storms or Jev outages.
+
+---
+
+## SaaS / Remote Staging Endpoint Target Configuration
+
+When operating in a **SaaS or remote-target deployment** (where Wattle Ward cannot boot the customer's full microservice stack locally), target environments are modeled directly in the Symbolic Graph:
+
+- **`EnvironmentNode`**: Declares the non-production environment (`env:staging-us-west`, `env:pr-preview-412`) with `tier`, `exposure_tier`, and `extensions` carrying endpoint routing metadata (e.g., `staging_base_url`, `egress_allowlist`, `auth_profile_ref`).
+- **`EndpointNode`**: Declares the exact HTTP/RPC target route (`method`, `path`, `protocol`, `ingress`, `auth_scheme`).
+- **`VulnerabilityNode.target_snapshot_id`**: References either an immutable container snapshot digest (`snap:payments:sha256-...`) for self-hosted microVM mode **or** a scoped staging/preview target URI (`target:https://staging.tenant.example/v2/webhooks`) for SaaS remote-target mode.
+- **Agentic Sandbox Egress Policy**: The sandbox executing `repro.sh` in Stage 1 and Stage 2 allows outbound traffic **only** to the explicitly allowlisted staging/preview endpoint—blocking production CIDRs, internal cloud metadata (`169.254.169.254`), and arbitrary internet egress.
+
+---
+
+## Cloud Provider Configuration Models
+
+### AWS Option A (`AWSAdapterConfig`)
+
+```python
+AWSAdapterConfig(
+    region="us-west-2",
+    neptune_endpoint="wss://neptune.internal:8182/gremlin",
+    dynamodb_ledger_table="wattle-ward-ledger",
+    dynamodb_gate_state_table="wattle-ward-gate-state",
+    s3_worm_bucket="wattle-ward-artifacts-worm",
+    eventbridge_bus_name="wattle-ward-events",
+    msk_bootstrap_servers="",
+    firecracker_asg_name="wattle-ward-baremetal-asg",
+    step_functions_arn="",
+    kms_key_id="alias/wattle-ward-hitl-verifier",
+    waf_web_acl_arn="",
+)
+```
+
+### GCP Option B (`GCPAdapterConfig`)
+
+```python
+GCPAdapterConfig(
+    project_id="wattle-ward-prod",
+    region="us-central1",
+    spanner_instance="wattle-ward-graph",
+    spanner_database="symbolic-graph",
+    firestore_database="(default)",
+    gcs_worm_bucket="wattle-ward-proofs-worm",
+    pubsub_topic="wattle-ward-orchestration",
+    gce_sandbox_pool="wattle-ward-gvisor-pool",
+    cloud_kms_keyring="wattle-ward-hitl-keyring",
+    cloud_armor_policy="wattle-ward-edge-policy",
+)
+```
+
+---
+
+## Example `.env` Profiles
+
+### Local Development (Zero External Services)
+
+```dotenv
+WATTLE_ENV=dev
+WATTLE_HOST=127.0.0.1
+WATTLE_PORT=8000
+WATTLE_DATA_DIR=./data
+WATTLE_DECISION_MODEL_BACKEND=local
+WATTLE_ENRICHMENT_PROVIDERS=cve_research,graph_context
+WATTLE_MCP_MODE=full
+```
+
+### Production Container + Jev Calibrated Decision Model
+
+```dotenv
+WATTLE_ENV=prod
+WATTLE_HOST=0.0.0.0
+WATTLE_PORT=8000
+WATTLE_DATA_DIR=/data
+WATTLE_WEBHOOK_SECRET=<your-webhook-secret>
+WATTLE_DECISION_MODEL_BACKEND=jev
+WATTLE_JEV_ENDPOINT=https://api.typesafe.ai/v1/systemone
+WATTLE_JEV_MODEL_ID=jev-latest
+WATTLE_JEV_API_KEY=<your-typesafe-api-key>
+WATTLE_JEV_TIMEOUT_MS=600
+WATTLE_MCP_MODE=readonly
+```
