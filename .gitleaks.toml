@@ -1,0 +1,13 @@
+title = "Wattle Ward Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow Python Ed25519PrivateKey type annotations (not secret material)"
+paths = [
+    '''packages/wattle-ward-local/src/wattle_ward_local/ed25519_keys\.py''',
+]
+regexes = [
+    '''private_key:\s*Ed25519PrivateKey''',
+]

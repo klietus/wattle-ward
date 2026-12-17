@@ -36,14 +36,14 @@ class WattleWardSettings(BaseSettings):
     key_verifier_backend: str = "local"
     enforcer_backend: str = "local"
 
-    # Calibrated Decision Model (local | jev)
+    # Calibrated Decision Model (local | jev via TypeSafe AI System One API)
     decision_model_provider: str = "local"
     decision_model_backend: str = "local"
-    jev_endpoint: str = "http://localhost:8081/v1/decide"
-    jev_model_id: str = "jev-calibrated-v1"
-    jev_model_version: str = "1.0"
+    jev_endpoint: str = "https://api.typesafe.ai/v1/systemone"
+    jev_model_id: str = "jev-latest"
+    jev_model_version: str = "systemone"
     jev_api_key: str | None = None
-    jev_timeout_ms: int = Field(default=250, ge=10, le=30000)
+    jev_timeout_ms: int = Field(default=600, ge=10, le=30000)
 
     # Enrichment providers enabled (comma-separated entry-point names)
     enrichment_providers: str = "cve_research,graph_context"

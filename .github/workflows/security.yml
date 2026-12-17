@@ -72,7 +72,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Trivy filesystem & IaC misconfiguration scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -83,7 +83,7 @@ jobs:
         run: docker build -t wattle-ward:sec-scan .
 
       - name: Trivy container image scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: wattle-ward:sec-scan
           format: table

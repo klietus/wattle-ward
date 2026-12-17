@@ -88,27 +88,48 @@ class TestLocalRuleDecisionModelContract(CalibratedDecisionModelContractSuite):
 class TestJevHTTPDecisionModelContract(CalibratedDecisionModelContractSuite):
     @pytest.fixture
     def decision_model(self) -> CalibratedDecisionModel:
-        def _handler(_request: httpx.Request) -> httpx.Response:
+        def _handler(request: httpx.Request) -> httpx.Response:
+            import json
+
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["model"] == "jev-latest"
+            assert body["questions"]["gate_action"]["type"] == "choice"
+            assert body["questions"]["is_valid_signal"]["type"] == "noul"
+            assert body["questions"]["consequence_score"]["type"] == "score"
             return httpx.Response(
                 200,
                 json={
-                    "action": "escalate",
-                    "route_targets": ["workflow:enrichment"],
-                    "confidence": 0.96,
-                    "calibrated_probabilities": {
-                        "escalate": 0.96,
-                        "route": 0.03,
-                        "drop_calibrated": 0.01,
+                    "model": "systemone",
+                    "answers": {
+                        "gate_action": {
+                            "type": "choice",
+                            "choice": "escalate",
+                            "confidence": 0.96,
+                            "probabilities": {
+                                "escalate": 0.96,
+                                "route": 0.03,
+                                "defer": 0.005,
+                                "drop_calibrated": 0.005,
+                            },
+                        },
+                        "is_valid_signal": {"type": "noul", "noul": 0.99},
+                        "consequence_score": {
+                            "type": "score",
+                            "score": 1.94,
+                            "confidence": 0.95,
+                            "probabilities": {"0": 0.01, "1": 0.04, "2": 0.95},
+                        },
                     },
-                    "model_id": "jev-calibrated-v1",
-                    "model_version": "1.0",
-                    "latency_ms": 1.4,
-                    "rationale": "jev_high_severity",
+                    "usage": {"input_tokens": 118, "output_tokens": 20},
                 },
             )
 
         return JevHTTPDecisionModel(
-            JevDecisionModelConfig(endpoint_url="http://jev.internal/v1/decide"),
+            JevDecisionModelConfig(
+                endpoint_url="https://api.typesafe.ai/v1/systemone",
+                model_id="jev-latest",
+                model_version="systemone",
+            ),
             transport=httpx.MockTransport(_handler),
         )
 

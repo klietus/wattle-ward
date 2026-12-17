@@ -266,10 +266,10 @@ async def test_di_switching_jev_backend_and_async_cli_helpers(tmp_path: Path) ->
     jev_settings = WattleWardSettings(
         data_dir=str(tmp_path / "jev"),
         decision_model_backend="jev",
-        jev_endpoint="http://jev.internal:8081/v1/decide",
+        jev_endpoint="https://api.typesafe.ai/v1/systemone",
     )
     async with WattleWardContainer(jev_settings) as c:
-        assert c.decision_model.model_id == "jev-calibrated-v1"
+        assert c.decision_model.model_id == "jev-latest"
 
     # Run end-to-end demo & worker helpers
     summary = await run_demo()

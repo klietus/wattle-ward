@@ -104,11 +104,13 @@ class LocalAdapterProvider:
         backend = str(config.get("decision_model_backend", "local")).lower()
         if backend == "jev":
             jev_cfg = JevDecisionModelConfig(
-                endpoint_url=str(config.get("jev_endpoint", "http://localhost:8081/v1/decide")),
-                model_id=str(config.get("jev_model_id", "jev-calibrated-v1")),
-                model_version=str(config.get("jev_model_version", "1.0")),
+                endpoint_url=str(
+                    config.get("jev_endpoint", "https://api.typesafe.ai/v1/systemone")
+                ),
+                model_id=str(config.get("jev_model_id", "jev-latest")),
+                model_version=str(config.get("jev_model_version", "systemone")),
                 api_key=config.get("jev_api_key"),
-                timeout_ms=int(config.get("jev_timeout_ms", 250)),
+                timeout_ms=int(config.get("jev_timeout_ms", 600)),
             )
             return JevHTTPDecisionModel(jev_cfg)
         return DeterministicRuleDecisionModel()

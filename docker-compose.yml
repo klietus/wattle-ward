@@ -14,7 +14,8 @@ services:
       WATTLE_DATA_DIR: /data
       WATTLE_WEBHOOK_SECRET: ${WATTLE_WEBHOOK_SECRET:-}
       WATTLE_DECISION_MODEL_BACKEND: ${WATTLE_DECISION_MODEL_BACKEND:-local}
-      WATTLE_JEV_ENDPOINT: ${WATTLE_JEV_ENDPOINT:-http://jev:8081/v1/decide}
+      WATTLE_JEV_ENDPOINT: ${WATTLE_JEV_ENDPOINT:-https://api.typesafe.ai/v1/systemone}
+      WATTLE_JEV_API_KEY: ${WATTLE_JEV_API_KEY:-}
       WATTLE_ENRICHMENT_PROVIDERS: ${WATTLE_ENRICHMENT_PROVIDERS:-cve_research,graph_context}
     volumes:
       - wattle_data:/data

@@ -86,19 +86,23 @@ class DeterministicRuleDecisionModel:
 
 
 class JevDecisionModelConfig(BaseModel):
-    """Typed configuration for connecting to a Jev calibrated decision model endpoint."""
+    """Typed configuration for TypeSafe AI's Jev System One API (https://docs.typesafe.ai)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    endpoint_url: str = "http://localhost:8081/v1/decide"
-    model_id: str = "jev-calibrated-v1"
-    model_version: str = "1.0"
+    endpoint_url: str = "https://api.typesafe.ai/v1/systemone"
+    model_id: str = "jev-latest"
+    model_version: str = "systemone"
     api_key: str | None = None
-    timeout_ms: int = Field(default=250, ge=10, le=30000)
+    timeout_ms: int = Field(default=600, ge=10, le=30000)
 
 
 class JevHTTPDecisionModel:
-    """Ultra-fast HTTP adapter integrating a Jev calibrated decision model into FeedDecisionGate."""
+    """Adapter for TypeSafe AI's Jev non-autoregressive calibrated decision model (`/v1/systemone`).
+
+    Submits event state alongside typed `Choice`, `Noul`, and `Score` question primitives
+    evaluated in a single parallel forward pass, returning RLCD-calibrated probabilities.
+    """
 
     def __init__(
         self,
@@ -121,21 +125,75 @@ class JevHTTPDecisionModel:
     def config(self) -> JevDecisionModelConfig:
         return self._config
 
+    def _build_system_one_payload(self, request: DecisionModelRequest) -> dict[str, Any]:
+        questions: dict[str, Any] = {
+            "gate_action": {
+                "type": "choice",
+                "instructions": (
+                    "Select the calibrated ingestion gate action for this security or "
+                    "infrastructure feed event."
+                ),
+                "criteria": {
+                    GateAction.ESCALATE.value: (
+                        "High-consequence Ring-0, active exploitation, or critical vulnerability "
+                        "requiring immediate escalation"
+                    ),
+                    GateAction.ROUTE.value: (
+                        "Valid security, PR, deployment, or control event to route to its "
+                        "downstream watcher or enrichment workflow"
+                    ),
+                    GateAction.DEFER.value: (
+                        "Ambiguous or incomplete non-urgent event that can be deferred"
+                    ),
+                    GateAction.DROP_CALIBRATED.value: (
+                        "Confirmed low-signal noise, benign chatter, or non-actionable alert"
+                    ),
+                },
+            },
+            "is_valid_signal": {
+                "type": "noul",
+                "instructions": (
+                    "Is this event a valid, actionable security or infrastructure state change?"
+                ),
+            },
+            "consequence_score": {
+                "type": "score",
+                "instructions": "Rate the operational security consequence of this feed event.",
+                "criteria": [
+                    "Low consequence",
+                    "Medium consequence",
+                    "High or critical consequence",
+                ],
+            },
+        }
+        if len(request.candidate_routes) > 1:
+            questions["route_target"] = {
+                "type": "choice",
+                "instructions": "Select the best downstream target route for this event.",
+                "criteria": {
+                    route: f"Route event to {route}" for route in request.candidate_routes
+                },
+            }
+
+        return {
+            "model": self._config.model_id,
+            "state": {
+                "feed_id": request.feed_id,
+                "entity_key": request.entity_key,
+                "calibration_version": request.calibration_version,
+                "coalesced_count": request.coalesced_count,
+                "payload": request.event_payload,
+                "context": request.context,
+            },
+            "questions": questions,
+        }
+
     async def decide(self, request: DecisionModelRequest) -> DecisionModelOutput:
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if self._config.api_key:
             headers["Authorization"] = f"Bearer {self._config.api_key}"
 
-        body: dict[str, Any] = {
-            "model": self._config.model_id,
-            "feed_id": request.feed_id,
-            "entity_key": request.entity_key,
-            "calibration_version": request.calibration_version,
-            "coalesced_count": request.coalesced_count,
-            "candidate_routes": request.candidate_routes,
-            "features": request.event_payload,
-            "context": request.context,
-        }
+        body = self._build_system_one_payload(request)
 
         t0 = time.perf_counter()
         timeout = httpx.Timeout(self._config.timeout_ms / 1000.0)
@@ -151,34 +209,56 @@ class JevHTTPDecisionModel:
                 )
         except httpx.TimeoutException as exc:
             raise DecisionModelError(
-                f"Jev decision model timed out after {self._config.timeout_ms}ms"
+                f"Jev System One timed out after {self._config.timeout_ms}ms"
             ) from exc
         except httpx.HTTPError as exc:
-            raise DecisionModelError(f"Jev decision model transport error: {exc}") from exc
+            raise DecisionModelError(f"Jev System One transport error: {exc}") from exc
 
         if response.status_code != 200:
             raise DecisionModelError(
-                f"Jev decision model returned HTTP {response.status_code}: {response.text[:200]}"
+                f"Jev System One returned HTTP {response.status_code}: {response.text[:200]}"
             )
 
         try:
             data = response.json()
-            action = GateAction(data["action"])
+            answers = data["answers"]
+            gate_ans = answers["gate_action"]
+            action = GateAction(gate_ans["choice"])
+            confidence = float(gate_ans["confidence"])
             probs: dict[str, float] = {
-                str(k): float(v) for k, v in data.get("calibrated_probabilities", {}).items()
+                str(k): float(v) for k, v in gate_ans.get("probabilities", {}).items()
             }
-            confidence = float(data["confidence"])
-            routes = [str(r) for r in data.get("route_targets", request.candidate_routes)]
-            latency_ms = float(data.get("latency_ms", (time.perf_counter() - t0) * 1000.0))
+
+            if "route_target" in answers and isinstance(answers["route_target"], dict):
+                routes = [str(answers["route_target"]["choice"])]
+            elif action == GateAction.DROP_CALIBRATED:
+                routes = []
+            else:
+                routes = list(request.candidate_routes)
+
+            noul_val = answers.get("is_valid_signal", {}).get("noul")
+            score_val = answers.get("consequence_score", {}).get("score")
+            usage = data.get("usage", {})
+            resolved_model = str(data.get("model", self._config.model_id))
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+
+            rationale_parts = [f"jev_systemone({resolved_model})"]
+            if noul_val is not None:
+                rationale_parts.append(f"valid_noul={float(noul_val):.3f}")
+            if score_val is not None:
+                rationale_parts.append(f"consequence={float(score_val):.2f}")
+            if "input_tokens" in usage:
+                rationale_parts.append(f"in_tok={int(usage['input_tokens'])}")
+
             return DecisionModelOutput(
                 action=action,
                 route_targets=routes,
                 confidence=confidence,
                 calibrated_probabilities=probs,
-                model_id=str(data.get("model_id", self._config.model_id)),
-                model_version=str(data.get("model_version", self._config.model_version)),
+                model_id=self._config.model_id,
+                model_version=resolved_model,
                 latency_ms=round(latency_ms, 4),
-                rationale=str(data.get("rationale", "jev_calibrated_decision")),
+                rationale="; ".join(rationale_parts),
             )
         except Exception as exc:
-            raise DecisionModelError(f"Invalid Jev decision response payload: {exc}") from exc
+            raise DecisionModelError(f"Invalid Jev System One response payload: {exc}") from exc

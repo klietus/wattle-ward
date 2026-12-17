@@ -159,26 +159,38 @@ async def test_jev_http_adapter_failsafe_and_confidence_overrides(tmp_path: Path
     await gate_state.initialize()
 
     responses: list[httpx.Response | Exception] = [
-        # 1. Low-confidence DROP should be overridden to fallback ROUTE
+        # 1. Low-confidence DROP from Jev System One should be overridden to fallback ROUTE
         httpx.Response(
             200,
             json={
-                "action": "drop_calibrated",
-                "route_targets": [],
-                "confidence": 0.62,
-                "calibrated_probabilities": {"drop_calibrated": 0.62, "route": 0.38},
-                "model_id": "jev-calibrated-v1",
-                "model_version": "1.0",
+                "model": "jev-1.16.0",
+                "answers": {
+                    "gate_action": {
+                        "type": "choice",
+                        "choice": "drop_calibrated",
+                        "confidence": 0.62,
+                        "probabilities": {"drop_calibrated": 0.62, "route": 0.38},
+                    },
+                    "is_valid_signal": {"type": "noul", "noul": 0.41},
+                    "consequence_score": {"type": "score", "score": 0.55, "confidence": 0.70},
+                },
+                "usage": {"input_tokens": 96, "output_tokens": 18},
             },
         ),
         # 2. High-confidence DROP on Ring-0 bypass MUST be overridden to ESCALATE
         httpx.Response(
             200,
             json={
-                "action": "drop_calibrated",
-                "route_targets": [],
-                "confidence": 0.99,
-                "calibrated_probabilities": {"drop_calibrated": 0.99, "route": 0.01},
+                "model": "jev-1.16.0",
+                "answers": {
+                    "gate_action": {
+                        "type": "choice",
+                        "choice": "drop_calibrated",
+                        "confidence": 0.99,
+                        "probabilities": {"drop_calibrated": 0.99, "route": 0.01},
+                    },
+                    "is_valid_signal": {"type": "noul", "noul": 0.02},
+                },
             },
         ),
         # 3. Model timeout MUST fail safe to ROUTE (never silently drop!)
@@ -195,7 +207,7 @@ async def test_jev_http_adapter_failsafe_and_confidence_overrides(tmp_path: Path
 
     jev_model = JevHTTPDecisionModel(
         JevDecisionModelConfig(
-            endpoint_url="http://jev.internal/v1/decide",
+            endpoint_url="https://api.typesafe.ai/v1/systemone",
             api_key="test-key",
             timeout_ms=100,
         ),
