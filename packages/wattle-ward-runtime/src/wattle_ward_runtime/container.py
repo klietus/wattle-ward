@@ -5,7 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from wattle_ward_core.domain.enums import DebounceMode, GateAction, ReachabilityVerdict
+from wattle_ward_core.domain.enums import (
+    DebounceMode,
+    GateAction,
+    MutatorPrincipal,
+    ReachabilityVerdict,
+)
 from wattle_ward_core.domain.facts import FactEnvelope
 from wattle_ward_core.domain.ingestion import (
     DebouncePolicy,
@@ -13,6 +18,8 @@ from wattle_ward_core.domain.ingestion import (
     FeedGateCalibration,
     GateDecision,
 )
+from wattle_ward_core.domain.nodes.deployment import DeploymentNode
+from wattle_ward_core.domain.rules import EffectiveWorkflowTrigger
 from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.governance.attestation import HITLAttestationGate
 from wattle_ward_core.governance.circuit_breaker import CircuitBreakerMonitor
@@ -32,6 +39,7 @@ from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.scheduler import PollingWatcher, SchedulerLeaseStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
+from wattle_ward_core.rules.defaults import preload_default_rule_packs
 from wattle_ward_core.rules.designer import RuleDesignerService, RuleDryRunEvaluator
 from wattle_ward_core.rules.evaluator import SymbolicRuleEvaluator
 from wattle_ward_core.rules.governance import RulePackGovernanceService
@@ -309,6 +317,11 @@ class WattleWardContainer:
             fact_queue=self.fact_queue,
             rule_provider=self.rule_set_provider,
             evaluator=self.rule_evaluator,
+            workflow_dispatcher=(
+                self._dispatch_reconciler_workflow
+                if self.settings.enable_reactive_workflows
+                else None
+            ),
             telemetry=self.telemetry,
         )
         self.rule_governance = RulePackGovernanceService(
@@ -320,12 +333,23 @@ class WattleWardContainer:
             token_ttl_seconds=self.settings.hitl_token_ttl_seconds,
         )
 
-        # Scoped deterministic watchers
-        self.github_watcher = GitHubPRWatcher(self.graph_service, self.inheritance_service)
-        self.docs_watcher = DocsAsCodeWatcher(self.graph_service)
-        self.jira_watcher = JiraProjectWatcher(self.graph_service)
-        self.deployment_watcher = DeploymentInfraWatcher(self.graph_service)
-        self.policy_watcher = PolicyControlWatcher(self.graph_service)
+        # Scoped deterministic watchers (all route strictly through FactQueue -> FactReconciler)
+        watcher_reconciler = self.fact_reconciler if self.settings.watchers_auto_reconcile else None
+        self.github_watcher = GitHubPRWatcher(
+            self.fact_queue, reconciler=watcher_reconciler, telemetry=self.telemetry
+        )
+        self.docs_watcher = DocsAsCodeWatcher(
+            self.fact_queue, reconciler=watcher_reconciler, telemetry=self.telemetry
+        )
+        self.jira_watcher = JiraProjectWatcher(
+            self.fact_queue, reconciler=watcher_reconciler, telemetry=self.telemetry
+        )
+        self.deployment_watcher = DeploymentInfraWatcher(
+            self.fact_queue, reconciler=watcher_reconciler, telemetry=self.telemetry
+        )
+        self.policy_watcher = PolicyControlWatcher(
+            self.fact_queue, reconciler=watcher_reconciler, telemetry=self.telemetry
+        )
 
         # Zero-touch out-of-band watchers (no repo/CI changes required)
         self.github_org_watcher = GitHubOrgWebhookWatcher(
@@ -368,6 +392,44 @@ class WattleWardContainer:
         self.soc_hub.register_bus_listeners(self)
 
         self._started = False
+
+    async def _dispatch_reconciler_workflow(self, trigger: EffectiveWorkflowTrigger) -> None:
+        """Route symbolic rule workflow intents to their deterministic Wattle Ward workflows."""
+        wf = trigger.workflow
+        target = trigger.target_node_id
+        if wf == "enrichment":
+            await self.enrichment_workflow.enrich_vulnerability(target)
+        elif wf == "two_stage_verification":
+            await self.verification_workflow.execute(target)
+        elif wf == "mitigation_synthesis":
+            await self.mitigation_workflow.synthesize_and_shadow(target)
+        elif wf == "code_remediation":
+            await self.remediation_workflow.generate_and_verify_patch(target)
+        elif wf == "naked_repro_gate":
+            await self.naked_repro_workflow.evaluate_merged_pr(target)
+        elif wf == "regression_gate":
+            dep = await self.graph_service.get_node(target)
+            if isinstance(dep, DeploymentNode) and dep.image_digest:
+                await self.regression_gate_workflow.evaluate_release_candidate(
+                    service_id=dep.service_id,
+                    candidate_image_digest=dep.image_digest,
+                )
+        elif wf == "re_score":
+            node = await self.graph_service.get_node(target)
+            if node is not None and node.node_type.value == "vulnerability":
+                await self.scorer.score_vulnerability(target)
+        elif wf == "pr_context_inheritance":
+            await self.inheritance_service.inherit_context(
+                target, mutator=MutatorPrincipal.SYMBOLIC_RECONCILER
+            )
+        elif wf == "check_broken_invariants":
+            await self.lineage_service.detect_broken_invariants()
+        elif wf == "zero_auth_rollback":
+            await self.rollback_engine.rollback_control(
+                target,
+                reason=f"rule_triggered:{trigger.rule_id}",
+                trigger_source="symbolic_rule",
+            )
 
     def _register_default_scheduled_jobs(self) -> None:
         async def _drain_facts() -> int:
@@ -428,6 +490,8 @@ class WattleWardContainer:
             await self.gate_state_store.initialize()
             await self.fact_queue.initialize()
             await self.scheduler_lease_store.initialize()
+            if self.settings.preload_default_rules:
+                await preload_default_rule_packs(self.rule_set_provider)
             self._started = True
 
     async def close(self) -> None:

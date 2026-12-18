@@ -18,12 +18,17 @@ from wattle_ward_core.domain.enums import (
 from wattle_ward_core.domain.errors import UnauthorizedMutationError
 from wattle_ward_core.domain.facts import (
     ApplicationFactPayload,
+    ControlTelemetryFactPayload,
     DeploymentFactPayload,
+    DocsInvariantFactPayload,
+    EndpointFactPayload,
     EnvironmentFactPayload,
     FactChangeDelta,
     FactEnvelope,
+    ProjectFactPayload,
     PullRequestFactPayload,
     ServiceFactPayload,
+    TicketFactPayload,
     VulnerabilityFactPayload,
 )
 from wattle_ward_core.domain.mutation_matrix import MUTATION_MATRIX, MutationPolicy
@@ -195,9 +200,14 @@ class RuleDesignerService:
             "fact_payload_schemas": {
                 "environment_observed": EnvironmentFactPayload.model_json_schema(),
                 "application_observed": ApplicationFactPayload.model_json_schema(),
+                "project_observed": ProjectFactPayload.model_json_schema(),
                 "service_observed": ServiceFactPayload.model_json_schema(),
+                "endpoint_observed": EndpointFactPayload.model_json_schema(),
                 "deployment_observed": DeploymentFactPayload.model_json_schema(),
                 "pr_observed": PullRequestFactPayload.model_json_schema(),
+                "docs_invariant_observed": DocsInvariantFactPayload.model_json_schema(),
+                "ticket_observed": TicketFactPayload.model_json_schema(),
+                "control_telemetry_observed": ControlTelemetryFactPayload.model_json_schema(),
                 "vulnerability_observed": VulnerabilityFactPayload.model_json_schema(),
             },
         }

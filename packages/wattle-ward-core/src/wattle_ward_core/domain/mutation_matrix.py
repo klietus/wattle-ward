@@ -174,9 +174,11 @@ MUTATION_MATRIX: dict[NodeType, NodeMutationRule] = {
         field_restrictions={
             MutatorPrincipal.SYMBOLIC_RECONCILER: frozenset(
                 {
-                    "inherited_compliance",
+                    "origin_type",
+                    "inherited_compliance_scope",
                     "inherited_trust_ring",
                     "inherited_invariants",
+                    "inherited_oracle_hashes",
                     "extensions",
                 }
             ),

@@ -37,6 +37,8 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_FACT_QUEUE_BACKEND` | `local` | `local` (`SQLiteFIFOFactQueue`), `aws` (`SQSFIFOFactQueue`), `gcp` (`PubSubOrderedFactQueue`), or custom |
 | `WATTLE_RULES_BACKEND` | `local` | `local` (`FlatFileRuleSetProvider`), `aws` (`S3RuleSetProvider`), `gcp` (`GCSRuleSetProvider`), or custom |
 | `WATTLE_RULES_DIR` | `<data_dir>/rules` | Flat filesystem directory for versioned rule packs, pointers, and proposals when `WATTLE_RULES_BACKEND=local` |
+| `WATTLE_PRELOAD_DEFAULT_RULES` | `true` | Idempotently preloads `core-lifecycle-rules` v1 (15 default lifecycle rules covering every core workflow) into `RuleSetProvider` on first startup without overwriting existing operator pointers |
+| `WATTLE_WATCHERS_AUTO_RECONCILE` | `true` | When `true` (default, local/single-container), watchers drain `FactReconciler` inline right after enqueuing onto `FactQueue`; set `false` in distributed API+Worker deployments so `wattle-ward worker --role reconciler` drains asynchronously |
 | `WATTLE_SCHEDULER_LEASE_BACKEND` | `local` | Distributed fenced-lease backend for scaled workers: `local` (`SQLiteSchedulerLeaseStore`), `aws` (`DynamoDBSchedulerLeaseStore`), `gcp` (`FirestoreSchedulerLeaseStore`) |
 | `WATTLE_WORKER_ROLES` | `all` | Comma-separated worker roles for scaled-out deployments: `all` or subset of `reconciler,pollers,maintenance` |
 | `WATTLE_WORKER_ID` | *(auto UUID)* | Optional stable pod/instance identifier recorded on distributed scheduler leases |

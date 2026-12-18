@@ -83,3 +83,40 @@ def test_one_file_per_node_type_and_complete_policies() -> None:
     assert len(node_files) == len(NodeType) == 13
     assert set(NODE_REGISTRY.keys()) == set(NodeType)
     assert set(MUTATION_MATRIX.keys()) == set(NodeType)
+
+
+def test_all_watchers_route_strictly_through_fact_queue() -> None:
+    """No watcher may directly import graph stores/services or domain node models — all emit FactEnvelopes."""
+    watchers_dir = PACKAGES / "wattle-ward-core" / "src" / "wattle_ward_core" / "watchers"
+    local_k8s_watcher = (
+        PACKAGES / "wattle-ward-local" / "src" / "wattle_ward_local" / "k8s_watcher.py"
+    )
+    watcher_files = [*sorted(watchers_dir.rglob("*.py")), local_k8s_watcher]
+
+    forbidden_modules = (
+        "wattle_ward_core.services.graph_service",
+        "wattle_ward_core.services.inheritance",
+        "wattle_ward_core.services.lineage",
+        "wattle_ward_core.ports.graph",
+        "wattle_ward_core.domain.nodes",
+    )
+    violations: list[tuple[str, str]] = []
+    for py_file in watcher_files:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                if any(
+                    node.module == fm or node.module.startswith(f"{fm}.")
+                    for fm in forbidden_modules
+                ):
+                    violations.append((str(py_file.relative_to(ROOT)), node.module))
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if any(
+                        alias.name == fm or alias.name.startswith(f"{fm}.")
+                        for fm in forbidden_modules
+                    ):
+                        violations.append((str(py_file.relative_to(ROOT)), alias.name))
+    assert violations == [], (
+        f"Watchers must emit FactEnvelopes via FactQueue rather than direct graph access: {violations}"
+    )

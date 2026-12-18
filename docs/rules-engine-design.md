@@ -1,6 +1,6 @@
 # Symbolic Rules Engine, Fact Contracts & FIFO Reconciliation — Architecture & Implementation
 
-> **Status**: Implemented & Verified (Local, AWS Option A & GCP Option B contract-tested; 110 tests passing at 90.12% coverage)  
+> **Status**: Implemented & Verified (Local, AWS Option A & GCP Option B contract-tested; 125 tests passing at 90.87% coverage)  
 > **Implemented Packages**: `wattle-ward-core`, `wattle-ward-contracts`, `wattle-ward-local`, `wattle-ward-aws`, `wattle-ward-gcp`, `wattle-ward-runtime`  
 > **Alignment**: Strictly preserves all 4 `AGENTS.md` invariants (Neuro-Symbolic Separation, Operational Asymmetry, Symbolic Graph as Single Source of Truth, Pure-Python Core).
 
@@ -88,6 +88,7 @@ Watchers stop performing multi-step business logic directly and instead emit str
 class FactType(StrEnum):
     ENVIRONMENT_OBSERVED = "environment_observed"
     APPLICATION_OBSERVED = "application_observed"
+    PROJECT_OBSERVED = "project_observed"
     SERVICE_OBSERVED = "service_observed"
     ENDPOINT_OBSERVED = "endpoint_observed"
     DEPLOYMENT_OBSERVED = "deployment_observed"
@@ -128,6 +129,7 @@ Every fact family has an explicit frozen Pydantic contract (strictly `extra="for
 |---|---|---|---|
 | `EnvironmentFactPayload` | `DeploymentInfraWatcher` | `name`, `environment_kind`, `application_id`, `tier`, `exposure_tier`, `base_url`, `egress_allowlist`, `repro_target_eligible`, `compliance_domains`, `active_status` | `application_id` or `node_id` |
 | `ApplicationFactPayload` | `DeploymentInfraWatcher` | `name`, `project_id`, `owner_team`, `tier`, `default_staging_env_id`, `service_ids`, `compliance_scope` | `app:<id>` |
+| `ProjectFactPayload` | `JiraProjectWatcher` | `name`, `state`, `owner_team`, `repo_urls`, `compliance_scope`, `trust_ring`, `data_sensitivity`, `invariants`, `owns_service_ids` | `proj:<id>` |
 | `ServiceFactPayload` | `DeploymentInfraWatcher` | `name`, `repo_url`, `commit_sha`, `codeowners`, `trust_ring`, `data_sensitivity`, `deprecated`, `application_id`, `environment_id` | `application_id` or `svc:<id>` |
 | `EndpointFactPayload` | `DeploymentInfraWatcher` | `service_id`, `method`, `path`, `protocol`, `ingress`, `auth_scheme`, `commit_sha` | `svc:<service_id>` |
 | `DeploymentFactPayload` | `DeploymentInfraWatcher` | `service_id`, `environment_id`, `rollout_state`, `image_digest`, `commit_sha`, `version_tag`, `replica_count`, `feature_flags` | `application_id` or `svc:<service_id>` |
@@ -135,7 +137,7 @@ Every fact family has an explicit frozen Pydantic contract (strictly `extra="for
 | `DocsInvariantFactPayload` | `DocsAsCodeWatcher` | `doc_kind` (`adr`\|`threat_model`), `title`, `service_ids`, `trust_boundaries`, `invariants`, `assumed_controls`, `commit_sha` | `svc:<primary>` |
 | `TicketFactPayload` | `JiraProjectWatcher` | `ticket_key`, `state`, `project_id`, `service_id`, `deprecation_deadline`, `feature_flag_key` | `proj:<project_id>` |
 | `ControlTelemetryFactPayload` | `PolicyControlWatcher` | `control_id`, `health_check_status`, `error_5xx_delta_pct`, `p99_latency_delta_ms`, `shadow_telemetry_digest` | `ctrl:<control_id>` |
-| `VulnerabilityFactPayload` | `VulnerabilityIntakeService` / `EnrichmentWorkflow` | `cve_id`, `cwe_id`, `cwe_severity`, `affected_service`, `affected_package`, `affected_repos`, `dependency_in_use`, `enrichment_status`, `reachability_verdict` | `svc:<affected_service>` |
+| `VulnerabilityFactPayload` | `VulnerabilityIntakeService` / `EnrichmentWorkflow` | `cve_id`, `cwe_id`, `cwe_severity`, `affected_service`, `affected_package`, `affected_repos`, `dependency_in_use`, `enrichment_status`, `repro_status`, `reachability_verdict` | `svc:<affected_service>` |
 
 ### 3.3 Fact Validation & Evolution Guarantees
 - **Schema Validation at Enqueue**: `FactQueue.enqueue()` rejects malformed payloads before persistence and routes unparseable watcher inputs to the Fact DLQ.
@@ -293,7 +295,7 @@ Each `SymbolicRule` specifies:
   2. `upsert_edge`: Create/annotate typed edges validated against `ALLOWED_EDGE_ENDPOINTS`.
   3. `adjust_priority_score`: Apply deterministic bounded score delta (`+15.0`, `min_score=85.0`, `reason="..."`) recorded in `ReasoningTrace`.
   4. `emit_derived_fact`: Emit a `DERIVED_FACT` (incrementing `derivation_depth + 1`, hard-capped at `MAX_DERIVATION_DEPTH = 6`) for downstream strata.
-  5. `dispatch_workflow`: Emit an explicit workflow intent (`enrichment`, `verification`, `mitigation`, `naked_repro_gate`, `re_score`, `alert_oncall`) routed cleanly to Wattle Ward's deterministic workflows.
+  5. `dispatch_workflow`: Emit an explicit workflow intent (`enrichment`, `two_stage_verification`, `mitigation_synthesis`, `code_remediation`, `regression_gate`, `naked_repro_gate`, `zero_auth_rollback`, `pr_context_inheritance`, `check_broken_invariants`, `re_score`) routed cleanly to Wattle Ward's deterministic workflows.
 
 ### 5.3 Example Flat-Storage Rule Pack (YAML / JSON)
 
@@ -378,6 +380,56 @@ rules:
         workflow: "naked_repro_gate"
         target: "subject"
 ```
+
+### 5.4 Preloaded Default Lifecycle Rule Pack (`core-lifecycle-rules` v1)
+
+Out of the box, Wattle Ward ships with a built-in default rule pack defined in `wattle_ward_core.rules.defaults` (`DEFAULT_LIFECYCLE_PACK_ID = "core-lifecycle-rules"`, version `1`) containing **15 stratified rules** across strata `0` and `1` that launch **every core Wattle Ward workflow**.
+
+#### Startup Preload & Idempotency
+- Controlled by `WATTLE_PRELOAD_DEFAULT_RULES` (default: `true`; see [docs/configuration.md](configuration.md)).
+- On container startup (`WattleWardContainer.start()`), `preload_default_rule_packs(rule_set_provider)` checks `rule_set_provider.get_pointer("core-lifecycle-rules")`:
+  - **First boot (no pointer exists)**: Persists immutable `core-lifecycle-rules` v1 (SHA-256 hashed) and commits an initial pointer with `active_version=1`, `updated_by="system_preload"`.
+  - **Subsequent boots (pointer already exists)**: **No-op**. Existing pointers—whether operators have promoted v2+, attached a shadow version, or executed an emergency zero-auth rollback (`active_version=None`)—are **never overwritten** on restart.
+- Operators and MCP agents can customize any default rule without touching Python code via the standard governance lifecycle: `dry_run_evaluate_rule_pack` → `propose_rule_pack` (v2) → `validate_rule_pack_proposal` → `deploy_shadow_rule_pack` → `promote_rule_pack` (Ed25519 HITL), or revert instantaneously via `rollback_rule_pack` (`<100ms`, zero-auth).
+
+#### All 15 Built-In Rules (`core-lifecycle-rules` v1)
+
+| # | Rule ID | Stratum | Priority | Trigger `FactType` & Predicates | Actions, Derived Facts & Dispatched Workflows |
+|---|---|---|---|---|---|
+| 1 | `vuln_detected_dispatch_enrichment` | 0 | 5 | `vulnerability_observed`: `enrichment_status == "pending"` | `dispatch_workflow("enrichment")` on `subject` |
+| 2 | `vuln_validated_reachable_dispatch_verification` | 0 | 10 | `vulnerability_observed`: `enrichment_status == "validated"` AND `reachability_verdict != "unreachable"` | `set_node_fields(exposure_alert_open=True)` + `dispatch_workflow("two_stage_verification")` on `subject` |
+| 3 | `vuln_confirmed_dispatch_mitigation` | 0 | 12 | `vulnerability_observed`: `repro_status == "confirmed"` | `dispatch_workflow("mitigation_synthesis")` on `subject` |
+| 4 | `vuln_confirmed_dispatch_code_remediation` | 0 | 13 | `vulnerability_observed`: `repro_status == "confirmed"` | `dispatch_workflow("code_remediation")` on `subject` |
+| 5 | `vuln_unused_dependency_deprioritize` | 0 | 15 | `vulnerability_observed`: `dependency_in_use == False` AND `reachability_verdict == "unreachable"` | `set_node_fields(priority_score=5.0, exposure_alert_open=False)` + `emit_derived_fact("repro_suppressed_unused_dependency")` |
+| 6 | `vuln_critical_cvss_escalate` | 0 | 20 | `vulnerability_observed`: `cwe_severity >= 9.0` AND `NOT (reachability_verdict == "unreachable")` | `adjust_priority_score(+25.0, floor=90.0)` + `set_node_fields(exposure_alert_open=True)` + `emit_derived_fact("critical_exposure_detected")` |
+| 7 | `canary_deployment_triggers_regression_gate` | 0 | 22 | `deployment_observed`: `rollout_state == "canary"` AND `image_digest not_empty` | `dispatch_workflow("regression_gate")` on `subject` |
+| 8 | `prod_ring0_rollout_escalates_open_vulns` | 0 | 25 | `deployment_observed`: `rollout_state == "prod_100"` AND neighbor `environment_id` (`EnvironmentNode`) has `tier == "ring_0"` AND `environment_kind == "production"` | On `linked_open_vulnerabilities`: `adjust_priority_score(+20.0, floor=85.0)` + `set_node_fields(exposure_alert_open=True)` + `dispatch_workflow("re_score")` |
+| 9 | `internet_endpoint_exposed_escalates_vulns` | 0 | 30 | `endpoint_observed`: `ingress == "internet_facing"` | On `linked_open_vulnerabilities`: `adjust_priority_score(+15.0, floor=75.0)` + `set_node_fields(exposure_alert_open=True)` |
+| 10 | `env_ring0_prod_triggers_rescore` | 0 | 35 | `environment_observed`: `tier == "ring_0"` AND `environment_kind == "production"` | `dispatch_workflow("re_score")` on `subject` |
+| 11 | `pr_opened_triggers_context_inheritance` | 1 | 8 | `pr_observed`: `status == "open"` | `dispatch_workflow("pr_context_inheritance")` on `subject` |
+| 12 | `pr_merge_triggers_naked_repro_gate` | 1 | 10 | `pr_observed`: `status == "merged"` AND `remediates_vuln_ids not_empty` | `dispatch_workflow("naked_repro_gate")` on `subject` |
+| 13 | `docs_invariant_changed_checks_broken_invariants` | 1 | 12 | `docs_invariant_observed` (any ADR or ThreatModel update) | `dispatch_workflow("check_broken_invariants")` on `subject` |
+| 14 | `control_degraded_telemetry_emits_anomaly` | 1 | 15 | `control_telemetry_observed`: `error_5xx_delta_pct >= 0.05` OR `p99_latency_delta_ms >= 5.0` | `emit_derived_fact("edge_control_anomaly_detected")` + `dispatch_workflow("zero_auth_rollback")` + `dispatch_workflow("re_score")` on `subject` |
+| 15 | `ticket_deprecated_triggers_rescore` | 1 | 20 | `ticket_observed`: `state == "deprecated"` | `dispatch_workflow("re_score")` on `subject` |
+
+#### Workflow Intent Routing (`WattleWardContainer._dispatch_reconciler_workflow`)
+
+When `WATTLE_ENABLE_REACTIVE_WORKFLOWS=true` (default), `FactReconciler` routes every `dispatch_workflow` intent emitted by active rules to its deterministic runtime workflow:
+
+| Workflow Intent | Deterministic Target Service / Workflow | Method Invoked |
+|---|---|---|
+| `enrichment` | `EnrichmentWorkflow` | `enrich_vulnerability(target)` |
+| `two_stage_verification` | `TwoStageVerificationWorkflow` | `execute(target)` |
+| `mitigation_synthesis` | `MitigationSynthesisWorkflow` | `synthesize_and_shadow(target)` |
+| `code_remediation` | `CodeRemediationWorkflow` | `generate_and_verify_patch(target)` |
+| `regression_gate` | `RegressionGateWorkflow` | `evaluate_release_candidate(service_id=dep.service_id, candidate_image_digest=dep.image_digest)` |
+| `naked_repro_gate` | `NakedReproGateWorkflow` | `evaluate_merged_pr(target)` |
+| `zero_auth_rollback` | `ZeroAuthRollbackEngine` | `rollback_control(target, reason="rule_triggered:<rule_id>", trigger_source="symbolic_rule")` |
+| `pr_context_inheritance` | `PRContextInheritanceService` | `inherit_context(target, mutator=MutatorPrincipal.SYMBOLIC_RECONCILER)` |
+| `check_broken_invariants` | `LineageService` | `detect_broken_invariants()` |
+| `re_score` | `BlastRadiusScorer` | `score_vulnerability(target)` *(when target is a `VulnerabilityNode`)* |
+
+> **Note on Operational Asymmetry**: Emergency rollbacks triggered via `/emergency/rollback/{vuln_id}` or `EdgeTelemetryAlertWatcher` continue to invoke `ZeroAuthRollbackEngine` directly on the fast path **without** waiting behind the FIFO Fact Queue. Rule #14 (`control_degraded_telemetry_emits_anomaly`) provides an additional declarative safety net for telemetry facts reconciled through the queue.
 
 ---
 
@@ -699,11 +751,10 @@ Before proposing or promoting a rule pack, any engineer or MCP agent can run **`
 
 ### Implementation Status
 - [x] **Phase 1 — Core Contracts & Ports (`wattle-ward-core` + `wattle-ward-contracts`)**: `domain/facts.py` (11 discriminated `FactPayload` schemas + upcaster registry), `domain/rules.py`, `ports/facts.py`, `ports/rules.py`, `MutatorPrincipal.SYMBOLIC_RECONCILER` in `mutation_matrix.py`, 9 `MetricNames`, and both reusable contract suites.
-- [x] **Phase 2 — Reconciler, Designer, Dry-Run Evaluator & Governance (`wattle-ward-core`)**: `SymbolicRuleEvaluator` (all operators, neighbor queries, stratified derived facts, ReDoS/cycle/Mutation-Matrix linter), `RuleDesignerService`, copy-on-write `DryRunOverlayGraphStore` & `RuleDryRunEvaluator`, `FactReconciler` (active + passive shadow diffing + `ReasoningTrace` persistence + retry/DLQ), `RulePackGovernanceService` (propose → validate → shadow → single-use Ed25519 HITL promote → `<100ms` zero-auth rollback), and starter `default_core_posture_pack()`.
+- [x] **Phase 2 — Reconciler, Designer, Dry-Run Evaluator & Governance (`wattle-ward-core`)**: `SymbolicRuleEvaluator` (all operators, neighbor queries, stratified derived facts, ReDoS/cycle/Mutation-Matrix linter), `RuleDesignerService`, copy-on-write `DryRunOverlayGraphStore` & `RuleDryRunEvaluator`, `FactReconciler` (active + passive shadow diffing + `ReasoningTrace` persistence + retry/DLQ), `RulePackGovernanceService` (propose → validate → shadow → single-use Ed25519 HITL promote → `<100ms` zero-auth rollback), and the built-in 15-rule `core-lifecycle-rules` v1 pack (`default_lifecycle_rule_pack()` + idempotent `preload_default_rule_packs()`).
 - [x] **Phase 3 — Local, AWS & GCP Adapters (`wattle-ward-local`, `wattle-ward-aws`, `wattle-ward-gcp`)**: `SQLiteFIFOFactQueue`, `FlatFileRuleSetProvider`, `SQSFIFOFactQueue`, `S3RuleSetProvider`, `PubSubOrderedFactQueue`, and `GCSRuleSetProvider` — all 6 contract-verified.
-- [x] **Phase 4 — Runtime Wiring, HTTP Endpoints & 11 MCP Tools (`wattle-ward-runtime`)**: `WATTLE_FACT_QUEUE_BACKEND`, `WATTLE_RULES_BACKEND`, `WATTLE_RULES_DIR` in `WattleWardSettings`, `ProviderRegistry`, `WattleWardContainer`, all 12 HTTP endpoints (`/rules/*`, `/emergency/rules/rollback/{pack_id}`, `/facts/*`), and all 11 MCP tools (`15` readonly / `26` full).
+- [x] **Phase 4 — Runtime Wiring, HTTP Endpoints & 11 MCP Tools (`wattle-ward-runtime`)**: `WATTLE_FACT_QUEUE_BACKEND`, `WATTLE_WATCHERS_AUTO_RECONCILE`, `WATTLE_RULES_BACKEND`, `WATTLE_RULES_DIR`, `WATTLE_PRELOAD_DEFAULT_RULES` in `WattleWardSettings`, `ProviderRegistry`, `WattleWardContainer` (including `_dispatch_reconciler_workflow` for all 10 workflow intents and distributed `fact_reconciler_drain` worker scheduling), all 12 HTTP endpoints (`/rules/*`, `/emergency/rules/rollback/{pack_id}`, `/facts/*`), and all 11 MCP tools (`15` readonly / `26` full).
+- [x] **Phase 5 — 100% FactQueue Watcher Routing (AST-Enforced)**: All watchers (`DeploymentInfraWatcher`, `DocsAsCodeWatcher`, `GitHubPRWatcher`, `JiraProjectWatcher`, `PolicyControlWatcher`, `GitHubOrgWebhookWatcher`, `KubernetesHTTPPollingWatcher`, `OutOfBandRepoWatcher`, and `EdgeTelemetryAlertWatcher`) emit immutable `FactEnvelope`s strictly onto `FactQueue` with zero direct `GraphStore`/`SymbolicGraphService` imports (enforced by `tests/test_architecture_boundaries.py`).
 
 ### Future Enhancements (Post-Implementation)
-- **FIFO-First Default Watcher Routing**: Optionally route existing direct-write webhook watchers (`DeploymentInfraWatcher`, `GitHubPRWatcher`, `JiraProjectWatcher`) through `FactQueue` + `FactReconciler` by default via a runtime feature flag (`WATTLE_WATCHERS_USE_FACT_QUEUE=true`).
-- **Continuous Background Reconciler Loop**: Add dedicated `FactReconciler.drain_queue()` polling inside `wattle-ward worker` alongside the existing debounce flusher and event outbox replay loop.
 - **YAML Rule Pack Serialization**: Optional YAML front-end parser alongside canonical flat JSON for GitOps-managed rule repositories.

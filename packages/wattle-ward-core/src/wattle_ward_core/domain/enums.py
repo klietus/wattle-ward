@@ -86,6 +86,7 @@ class FactType(StrEnum):
 
     ENVIRONMENT_OBSERVED = "environment_observed"
     APPLICATION_OBSERVED = "application_observed"
+    PROJECT_OBSERVED = "project_observed"
     SERVICE_OBSERVED = "service_observed"
     ENDPOINT_OBSERVED = "endpoint_observed"
     DEPLOYMENT_OBSERVED = "deployment_observed"

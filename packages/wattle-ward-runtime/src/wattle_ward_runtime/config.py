@@ -36,8 +36,10 @@ class WattleWardSettings(BaseSettings):
     key_verifier_backend: str = "local"
     enforcer_backend: str = "local"
     fact_queue_backend: str = "local"
+    watchers_auto_reconcile: bool = True
     rules_backend: str = "local"
     rules_dir: str | None = None
+    preload_default_rules: bool = True
     scheduler_lease_backend: str = "local"
 
     # Scaled-out worker & zero-touch out-of-band poller configuration

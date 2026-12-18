@@ -18,8 +18,10 @@ from wattle_ward_core.domain.enums import (
     ExposureTier,
     FactType,
     NodeType,
+    ProjectState,
     PRStatus,
     ReachabilityVerdict,
+    ReproStatus,
     RolloutState,
     TicketState,
     TrustRing,
@@ -61,11 +63,26 @@ class ApplicationFactPayload(BaseModel):
     active_status: bool = True
 
 
+class ProjectFactPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    fact_kind: Literal["project_observed"] = "project_observed"
+    name: str
+    state: ProjectState = ProjectState.ACTIVE
+    owner_team: str = "unassigned"
+    repo_urls: list[str] = Field(default_factory=list)
+    compliance_scope: list[str] = Field(default_factory=list)
+    trust_ring: TrustRing = TrustRing.RING_2
+    data_sensitivity: list[DataSensitivity] = Field(default_factory=list)
+    invariants: list[str] = Field(default_factory=list)
+    owns_service_ids: list[str] = Field(default_factory=list)
+
+
 class ServiceFactPayload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     fact_kind: Literal["service_observed"] = "service_observed"
-    name: str
+    name: str = ""
     repo_url: str = ""
     commit_sha: str = ""
     codeowners: list[str] = Field(default_factory=list)
@@ -76,6 +93,7 @@ class ServiceFactPayload(BaseModel):
     deprecated: bool = False
     application_id: str | None = None
     environment_id: str | None = None
+    partial_update: bool = False
 
 
 class EndpointFactPayload(BaseModel):
@@ -104,6 +122,8 @@ class DeploymentFactPayload(BaseModel):
     version_tag: str = ""
     replica_count: int = 1
     feature_flags: dict[str, bool] = Field(default_factory=dict)
+    endpoint_ids: list[str] = Field(default_factory=list)
+    bundled_pr_ids: list[str] = Field(default_factory=list)
 
 
 class PullRequestFactPayload(BaseModel):
@@ -127,6 +147,10 @@ class DocsInvariantFactPayload(BaseModel):
     fact_kind: Literal["docs_invariant_observed"] = "docs_invariant_observed"
     doc_kind: Literal["adr", "threat_model"] = "threat_model"
     title: str
+    adr_id: str = ""
+    status: str = "accepted"
+    repo_path: str = ""
+    spec_hash: str = ""
     service_ids: list[str] = Field(default_factory=list)
     trust_boundaries: list[str] = Field(default_factory=list)
     invariants: list[str] = Field(default_factory=list)
@@ -141,10 +165,14 @@ class TicketFactPayload(BaseModel):
     ticket_key: str
     title: str = ""
     state: TicketState = TicketState.ACTIVE
+    epic_ref: str | None = None
+    owner_team: str = ""
     project_id: str | None = None
     service_id: str | None = None
     deprecation_deadline: datetime | None = None
     feature_flag_key: str | None = None
+    feature_flags: dict[str, bool] = Field(default_factory=dict)
+    tracks_node_ids: list[str] = Field(default_factory=list)
 
 
 class ControlTelemetryFactPayload(BaseModel):
@@ -155,6 +183,7 @@ class ControlTelemetryFactPayload(BaseModel):
     health_check_status: str = "healthy"
     error_5xx_delta_pct: float = 0.0
     p99_latency_delta_ms: float = 0.0
+    active_error_budget_consumption: float | None = None
     shadow_telemetry_digest: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -173,6 +202,7 @@ class VulnerabilityFactPayload(BaseModel):
     dependency_in_use: bool | None = None
     enrichment_status: EnrichmentStatus = EnrichmentStatus.PENDING
     reachability_verdict: ReachabilityVerdict = ReachabilityVerdict.UNKNOWN
+    repro_status: ReproStatus = ReproStatus.UNVERIFIED
 
 
 class DerivedFactPayload(BaseModel):
@@ -188,6 +218,7 @@ class DerivedFactPayload(BaseModel):
 FactPayload = Annotated[
     EnvironmentFactPayload
     | ApplicationFactPayload
+    | ProjectFactPayload
     | ServiceFactPayload
     | EndpointFactPayload
     | DeploymentFactPayload

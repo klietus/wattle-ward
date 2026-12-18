@@ -5,32 +5,41 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
-from wattle_ward_core.domain.canonical import VOLATILE_NODE_FIELDS
+from wattle_ward_core.domain.canonical import VOLATILE_NODE_FIELDS, sha256_canonical
 from wattle_ward_core.domain.enums import (
     EdgeType,
     MutatorPrincipal,
+    NodeType,
     RuleActionType,
 )
 from wattle_ward_core.domain.facts import (
     ApplicationFactPayload,
+    ControlTelemetryFactPayload,
     DeploymentFactPayload,
+    DocsInvariantFactPayload,
     EndpointFactPayload,
     EnvironmentFactPayload,
     FactChangeDelta,
     FactEnvelope,
+    ProjectFactPayload,
     PullRequestFactPayload,
     ServiceFactPayload,
     TicketFactPayload,
     VulnerabilityFactPayload,
 )
+from wattle_ward_core.domain.nodes.adr import ADRNode
 from wattle_ward_core.domain.nodes.application import ApplicationNode
 from wattle_ward_core.domain.nodes.base import BaseNode
+from wattle_ward_core.domain.nodes.control import ControlNode
 from wattle_ward_core.domain.nodes.deployment import DeploymentNode
 from wattle_ward_core.domain.nodes.endpoint import EndpointNode
 from wattle_ward_core.domain.nodes.environment import EnvironmentNode
+from wattle_ward_core.domain.nodes.project import ProjectNode
 from wattle_ward_core.domain.nodes.pull_request import PRNode
 from wattle_ward_core.domain.nodes.service import ServiceNode
+from wattle_ward_core.domain.nodes.threat_model import ThreatModelNode
 from wattle_ward_core.domain.nodes.ticket import TicketNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
 from wattle_ward_core.domain.rules import (
@@ -46,6 +55,8 @@ from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryPro
 from wattle_ward_core.rules.designer import resolve_action_targets
 from wattle_ward_core.rules.evaluator import SymbolicRuleEvaluator
 from wattle_ward_core.services.graph_service import SymbolicGraphService
+from wattle_ward_core.services.inheritance import PRContextInheritanceService
+from wattle_ward_core.services.lineage import LineageService
 
 WorkflowDispatcher = Callable[[EffectiveWorkflowTrigger], Awaitable[None]]
 
@@ -62,6 +73,7 @@ class ReconciliationOutcome:
     shadow_diffs: list[RulePackShadowDiff] = field(default_factory=list)
     reasoning_trace_id: str = ""
     duration_ms: float = 0.0
+    details: dict[str, Any] = field(default_factory=dict)
 
 
 class FactReconciler:
@@ -86,13 +98,15 @@ class FactReconciler:
         self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
         self._max_attempts = max_attempts
         self._shadow_diffs: list[RulePackShadowDiff] = []
+        self._inheritance = PRContextInheritanceService(graph_service)
+        self._lineage = LineageService(graph_service)
 
     def recent_shadow_diffs(self, limit: int = 50) -> list[RulePackShadowDiff]:
         return self._shadow_diffs[-limit:] if limit > 0 else []
 
     async def _materialize_base_fact(
         self, fact: FactEnvelope
-    ) -> tuple[BaseNode | None, FactChangeDelta]:
+    ) -> tuple[BaseNode | None, FactChangeDelta, dict[str, Any]]:
         existing = await self._graph.get_node(fact.subject_node_id)
         old_state = (
             existing.model_dump(mode="json", exclude=set(VOLATILE_NODE_FIELDS))
@@ -101,6 +115,7 @@ class FactReconciler:
         )
         p = fact.payload
         saved: BaseNode | None = existing
+        details: dict[str, Any] = {}
 
         if isinstance(p, EnvironmentFactPayload):
             node = EnvironmentNode(
@@ -148,36 +163,97 @@ class FactReconciler:
                         target_id=sid,
                         mutator=MutatorPrincipal.INFRA_WATCHER,
                     )
+        elif isinstance(p, ProjectFactPayload):
+            if isinstance(existing, ProjectNode):
+                proj = existing.model_copy(
+                    update={
+                        "state": p.state,
+                        "owner_team": p.owner_team or existing.owner_team,
+                        "compliance_scope": list(p.compliance_scope)
+                        if p.compliance_scope
+                        else existing.compliance_scope,
+                        "invariants": list(p.invariants) if p.invariants else existing.invariants,
+                    }
+                )
+            else:
+                proj = ProjectNode(
+                    node_id=fact.subject_node_id,
+                    name=p.name,
+                    state=p.state,
+                    owner_team=p.owner_team,
+                    repo_urls=list(p.repo_urls),
+                    compliance_scope=list(p.compliance_scope),
+                    trust_ring=p.trust_ring,
+                    data_sensitivity=list(p.data_sensitivity),
+                    invariants=list(p.invariants),
+                )
+            saved, _ = await self._graph.commit_node(proj, mutator=MutatorPrincipal.JIRA_WATCHER)
+            for sid in p.owns_service_ids:
+                if await self._graph.get_node(sid) is not None:
+                    await self._graph.commit_edge(
+                        edge_type=EdgeType.OWNS,
+                        source_id=saved.node_id,
+                        target_id=sid,
+                        mutator=MutatorPrincipal.JIRA_WATCHER,
+                    )
         elif isinstance(p, ServiceFactPayload):
-            svc = ServiceNode(
-                node_id=fact.subject_node_id,
-                name=p.name,
-                repo_url=p.repo_url,
-                commit_sha=p.commit_sha,
-                codeowners=list(p.codeowners),
-                git_velocity_owner=p.git_velocity_owner,
-                routing_issue_queue_ref=p.routing_issue_queue_ref,
-                trust_ring=p.trust_ring,
-                data_sensitivity=list(p.data_sensitivity),
-                deprecated=p.deprecated,
-            )
-            saved, _ = await self._graph.commit_node(
-                svc, mutator=MutatorPrincipal.DEPLOYMENT_WATCHER
-            )
-            if p.application_id and await self._graph.get_node(p.application_id) is not None:
-                await self._graph.commit_edge(
-                    edge_type=EdgeType.CONTAINS,
-                    source_id=p.application_id,
-                    target_id=saved.node_id,
-                    mutator=MutatorPrincipal.INFRA_WATCHER,
+            if p.partial_update and isinstance(existing, ServiceNode):
+                svc_updates: dict[str, Any] = {}
+                if p.codeowners:
+                    svc_updates["codeowners"] = list(p.codeowners)
+                if p.git_velocity_owner is not None:
+                    svc_updates["git_velocity_owner"] = p.git_velocity_owner
+                if p.routing_issue_queue_ref is not None:
+                    svc_updates["routing_issue_queue_ref"] = p.routing_issue_queue_ref
+                svc = existing.model_copy(update=svc_updates)
+                svc_mutator = (
+                    MutatorPrincipal.DOCS_AS_CODE_WATCHER
+                    if fact.source_watcher == "docs_as_code"
+                    else MutatorPrincipal.DEPLOYMENT_WATCHER
                 )
-            if p.environment_id and await self._graph.get_node(p.environment_id) is not None:
-                await self._graph.commit_edge(
-                    edge_type=EdgeType.HOSTS,
-                    source_id=p.environment_id,
-                    target_id=saved.node_id,
-                    mutator=MutatorPrincipal.INFRA_WATCHER,
+                saved, _ = await self._graph.commit_node(svc, mutator=svc_mutator)
+            elif not p.partial_update:
+                svc = ServiceNode(
+                    node_id=fact.subject_node_id,
+                    name=p.name or fact.subject_node_id,
+                    repo_url=p.repo_url,
+                    commit_sha=p.commit_sha,
+                    codeowners=list(p.codeowners),
+                    git_velocity_owner=p.git_velocity_owner,
+                    routing_issue_queue_ref=p.routing_issue_queue_ref,
+                    trust_ring=p.trust_ring,
+                    data_sensitivity=list(p.data_sensitivity),
+                    deprecated=p.deprecated,
                 )
+                saved, _ = await self._graph.commit_node(
+                    svc, mutator=MutatorPrincipal.DEPLOYMENT_WATCHER
+                )
+            if saved is not None:
+                if p.application_id and await self._graph.get_node(p.application_id) is not None:
+                    await self._graph.commit_edge(
+                        edge_type=EdgeType.CONTAINS,
+                        source_id=p.application_id,
+                        target_id=saved.node_id,
+                        mutator=MutatorPrincipal.INFRA_WATCHER,
+                    )
+                if p.environment_id and await self._graph.get_node(p.environment_id) is not None:
+                    await self._graph.commit_edge(
+                        edge_type=EdgeType.HOSTS,
+                        source_id=p.environment_id,
+                        target_id=saved.node_id,
+                        mutator=MutatorPrincipal.INFRA_WATCHER,
+                    )
+                for existing_ep in await self._graph.list_nodes(NodeType.ENDPOINT):
+                    if (
+                        isinstance(existing_ep, EndpointNode)
+                        and existing_ep.service_id == saved.node_id
+                    ):
+                        await self._graph.commit_edge(
+                            edge_type=EdgeType.EXPOSES,
+                            source_id=saved.node_id,
+                            target_id=existing_ep.node_id,
+                            mutator=MutatorPrincipal.DEPLOYMENT_WATCHER,
+                        )
         elif isinstance(p, EndpointFactPayload):
             ep = EndpointNode(
                 node_id=fact.subject_node_id,
@@ -193,18 +269,39 @@ class FactReconciler:
             saved, _ = await self._graph.commit_node(
                 ep, mutator=MutatorPrincipal.DEPLOYMENT_WATCHER
             )
+            if await self._graph.get_node(p.service_id) is not None:
+                await self._graph.commit_edge(
+                    edge_type=EdgeType.EXPOSES,
+                    source_id=p.service_id,
+                    target_id=saved.node_id,
+                    mutator=MutatorPrincipal.DEPLOYMENT_WATCHER,
+                )
         elif isinstance(p, DeploymentFactPayload):
-            dep = DeploymentNode(
-                node_id=fact.subject_node_id,
-                service_id=p.service_id,
-                environment_id=p.environment_id,
-                rollout_state=p.rollout_state,
-                image_digest=p.image_digest,
-                commit_sha=p.commit_sha,
-                version_tag=p.version_tag,
-                replica_count=p.replica_count,
-                feature_flags=dict(p.feature_flags),
-            )
+            if isinstance(existing, DeploymentNode):
+                dep = existing.model_copy(
+                    update={
+                        "rollout_state": p.rollout_state,
+                        "image_digest": p.image_digest or existing.image_digest,
+                        "commit_sha": p.commit_sha or existing.commit_sha,
+                        "version_tag": p.version_tag or existing.version_tag,
+                        "replica_count": p.replica_count,
+                        "feature_flags": dict(p.feature_flags)
+                        if p.feature_flags
+                        else existing.feature_flags,
+                    }
+                )
+            else:
+                dep = DeploymentNode(
+                    node_id=fact.subject_node_id,
+                    service_id=p.service_id,
+                    environment_id=p.environment_id,
+                    rollout_state=p.rollout_state,
+                    image_digest=p.image_digest,
+                    commit_sha=p.commit_sha,
+                    version_tag=p.version_tag,
+                    replica_count=p.replica_count,
+                    feature_flags=dict(p.feature_flags),
+                )
             saved, _ = await self._graph.commit_node(
                 dep, mutator=MutatorPrincipal.DEPLOYMENT_WATCHER
             )
@@ -213,7 +310,7 @@ class FactReconciler:
                     edge_type=EdgeType.HOSTS,
                     source_id=p.environment_id,
                     target_id=saved.node_id,
-                    mutator=MutatorPrincipal.DEPLOYMENT_WATCHER,
+                    mutator=MutatorPrincipal.INFRA_WATCHER,
                 )
             if await self._graph.get_node(p.service_id) is not None:
                 await self._graph.commit_edge(
@@ -222,6 +319,22 @@ class FactReconciler:
                     target_id=p.service_id,
                     mutator=MutatorPrincipal.DEPLOYMENT_WATCHER,
                 )
+            for ep_id in p.endpoint_ids:
+                if await self._graph.get_node(ep_id) is not None:
+                    await self._graph.commit_edge(
+                        edge_type=EdgeType.DEPLOYS,
+                        source_id=saved.node_id,
+                        target_id=ep_id,
+                        mutator=MutatorPrincipal.DEPLOYMENT_WATCHER,
+                    )
+            for pr_id in p.bundled_pr_ids:
+                if await self._graph.get_node(pr_id) is not None:
+                    await self._graph.commit_edge(
+                        edge_type=EdgeType.BUNDLES,
+                        source_id=saved.node_id,
+                        target_id=pr_id,
+                        mutator=MutatorPrincipal.DEPLOYMENT_WATCHER,
+                    )
         elif isinstance(p, PullRequestFactPayload):
             if isinstance(existing, PRNode):
                 pr = existing.model_copy(
@@ -245,24 +358,133 @@ class FactReconciler:
                     author=p.author,
                     candidate_image_digest=p.candidate_image_digest,
                 )
-            saved, _ = await self._graph.commit_node(pr, mutator=MutatorPrincipal.GITHUB_WATCHER)
+            saved_pr, event = await self._graph.commit_node(
+                pr, mutator=MutatorPrincipal.GITHUB_WATCHER
+            )
             for vid in p.remediates_vuln_ids:
                 if await self._graph.get_node(vid) is not None:
                     await self._graph.commit_edge(
                         edge_type=EdgeType.REMEDIATES,
-                        source_id=saved.node_id,
+                        source_id=saved_pr.node_id,
                         target_id=vid,
                         mutator=MutatorPrincipal.GITHUB_WATCHER,
                     )
-        elif isinstance(p, TicketFactPayload):
-            tkt = TicketNode(
-                node_id=fact.subject_node_id,
-                external_key=p.ticket_key,
-                state=p.state,
-                deprecation_target=p.deprecation_deadline,
-                feature_flags={p.feature_flag_key: True} if p.feature_flag_key else {},
+            for proj_id in p.advances_project_ids:
+                if await self._graph.get_node(proj_id) is not None:
+                    await self._graph.commit_edge(
+                        edge_type=EdgeType.ADVANCES,
+                        source_id=saved_pr.node_id,
+                        target_id=proj_id,
+                        mutator=MutatorPrincipal.GITHUB_WATCHER,
+                    )
+            inherited_pr, inherit_trace = await self._inheritance.inherit_context(
+                saved_pr.node_id,
+                mutator=MutatorPrincipal.GITHUB_WATCHER,
+                triggering_event_hash=event.state_version_hash,
             )
+            saved = inherited_pr
+            details["pr_status"] = inherited_pr.status.value
+            details["origin_type"] = inherited_pr.origin_type.value
+            details["inheritance_trace_id"] = inherit_trace.decision_id
+        elif isinstance(p, DocsInvariantFactPayload):
+            spec_hash = p.spec_hash or sha256_canonical(p.model_dump(mode="json"))
+            if p.doc_kind == "threat_model":
+                tm = ThreatModelNode(
+                    node_id=fact.subject_node_id,
+                    name=p.title,
+                    repo_path=p.repo_path,
+                    spec_hash=spec_hash,
+                    trust_boundaries=list(p.trust_boundaries),
+                    invariants=list(p.invariants),
+                    assumed_controls=list(p.assumed_controls),
+                )
+                saved, _ = await self._graph.commit_node(
+                    tm, mutator=MutatorPrincipal.DOCS_AS_CODE_WATCHER
+                )
+                for svc_id in p.service_ids:
+                    if await self._graph.get_node(svc_id) is not None:
+                        await self._graph.commit_edge(
+                            edge_type=EdgeType.GOVERNS,
+                            source_id=saved.node_id,
+                            target_id=svc_id,
+                            mutator=MutatorPrincipal.DOCS_AS_CODE_WATCHER,
+                        )
+                for ctrl_id in p.assumed_controls:
+                    if await self._graph.get_node(ctrl_id) is not None:
+                        await self._graph.commit_edge(
+                            edge_type=EdgeType.ASSUMES,
+                            source_id=saved.node_id,
+                            target_id=ctrl_id,
+                            mutator=MutatorPrincipal.DOCS_AS_CODE_WATCHER,
+                        )
+            else:
+                adr = ADRNode(
+                    node_id=fact.subject_node_id,
+                    adr_id=p.adr_id or fact.subject_node_id.removeprefix("adr:"),
+                    title=p.title,
+                    status=p.status,
+                    repo_path=p.repo_path,
+                    spec_hash=spec_hash,
+                    invariants=list(p.invariants),
+                    trust_boundaries=list(p.trust_boundaries),
+                )
+                saved, _ = await self._graph.commit_node(
+                    adr, mutator=MutatorPrincipal.DOCS_AS_CODE_WATCHER
+                )
+                for svc_id in p.service_ids:
+                    if await self._graph.get_node(svc_id) is not None:
+                        await self._graph.commit_edge(
+                            edge_type=EdgeType.GOVERNS,
+                            source_id=saved.node_id,
+                            target_id=svc_id,
+                            mutator=MutatorPrincipal.DOCS_AS_CODE_WATCHER,
+                        )
+            details["broken_invariants"] = await self._lineage.detect_broken_invariants()
+        elif isinstance(p, TicketFactPayload):
+            merged_flags = dict(p.feature_flags)
+            if p.feature_flag_key:
+                merged_flags[p.feature_flag_key] = True
+            if isinstance(existing, TicketNode):
+                tkt = existing.model_copy(
+                    update={
+                        "state": p.state,
+                        "owner_team": p.owner_team or existing.owner_team,
+                        "deprecation_target": p.deprecation_deadline or existing.deprecation_target,
+                        "feature_flags": merged_flags or existing.feature_flags,
+                    }
+                )
+            else:
+                tkt = TicketNode(
+                    node_id=fact.subject_node_id,
+                    external_key=p.ticket_key,
+                    state=p.state,
+                    epic_ref=p.epic_ref,
+                    owner_team=p.owner_team,
+                    deprecation_target=p.deprecation_deadline,
+                    feature_flags=merged_flags,
+                )
             saved, _ = await self._graph.commit_node(tkt, mutator=MutatorPrincipal.JIRA_WATCHER)
+            for target_id in p.tracks_node_ids:
+                if await self._graph.get_node(target_id) is not None:
+                    await self._graph.commit_edge(
+                        edge_type=EdgeType.TRACKS,
+                        source_id=saved.node_id,
+                        target_id=target_id,
+                        mutator=MutatorPrincipal.JIRA_WATCHER,
+                    )
+        elif isinstance(p, ControlTelemetryFactPayload):
+            if isinstance(existing, ControlNode):
+                ctrl_updates: dict[str, Any] = {"health_check_status": p.health_check_status}
+                if p.shadow_telemetry_digest:
+                    ctrl_updates["shadow_telemetry_digest"] = dict(p.shadow_telemetry_digest)
+                if p.active_error_budget_consumption is not None:
+                    ctrl_updates["active_error_budget_consumption"] = (
+                        p.active_error_budget_consumption
+                    )
+                saved, _ = await self._graph.commit_node(
+                    existing.model_copy(update=ctrl_updates),
+                    mutator=MutatorPrincipal.POLICY_WATCHER,
+                )
         elif isinstance(p, VulnerabilityFactPayload) and existing is None:
             vuln = VulnerabilityNode(
                 node_id=fact.subject_node_id,
@@ -290,7 +512,7 @@ class FactReconciler:
             old_state=old_state,
             new_state=new_state,
         )
-        return saved, delta
+        return saved, delta, details
 
     async def reconcile_fact(self, fact: FactEnvelope) -> ReconciliationOutcome:
         """Materialize a fact, execute active & shadow symbolic rule packs, and persist ReasoningTrace."""
@@ -304,7 +526,7 @@ class FactReconciler:
                 "ordering_key": normalized.ordering_key,
             },
         ):
-            subject, delta = await self._materialize_base_fact(normalized)
+            subject, delta, details = await self._materialize_base_fact(normalized)
             active_packs = await self._rules.get_active_packs()
             eval_out = await self._evaluator.evaluate_packs(
                 packs=active_packs,
@@ -457,6 +679,7 @@ class FactReconciler:
                 shadow_diffs=shadow_diffs,
                 reasoning_trace_id=trace.decision_id,
                 duration_ms=duration_ms,
+                details=details,
             )
 
     async def drain_queue(

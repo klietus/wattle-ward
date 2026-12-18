@@ -228,6 +228,7 @@ async def test_live_graph_dry_run_side_effect_free_and_full_governance_lifecycle
 ) -> None:
     settings = WattleWardSettings(
         data_dir=str(tmp_path),
+        preload_default_rules=False,
         enable_reactive_workflows=False,
     )
     async with WattleWardContainer(settings) as container:
@@ -556,7 +557,7 @@ async def test_rules_http_endpoints_and_mcp_tools_end_to_end(tmp_path: Path) -> 
 
         packs_list = _extract_mcp_json(await ro_mcp.call_tool("list_rule_packs", {}))
         if isinstance(packs_list, list):
-            assert len(packs_list) == 1
+            assert any(p["pack_id"] == "billing-rules" for p in packs_list)
         else:
             assert packs_list["pack_id"] == "billing-rules"
         fetched_pack = _extract_mcp_json(
@@ -1202,3 +1203,269 @@ async def test_dry_run_mutation_violation_reconciler_retry_dlq_and_http_errors(
             assert (
                 await client.post("/emergency/rules/rollback/missing-pack", json={})
             ).status_code == 404
+
+
+async def test_default_lifecycle_rule_pack_preloads_idempotently_and_reconciles(
+    tmp_path: Path,
+) -> None:
+    """Verify `core-lifecycle-rules` v1 preloads automatically, respects rollbacks across restarts,
+    and executes lifecycle rules on incoming facts out of the box.
+    """
+    from wattle_ward_core.domain.enums import EnrichmentStatus, ReachabilityVerdict, ReproStatus
+    from wattle_ward_core.domain.facts import (
+        ControlTelemetryFactPayload,
+        DocsInvariantFactPayload,
+    )
+    from wattle_ward_core.rules.defaults import (
+        DEFAULT_LIFECYCLE_PACK_ID,
+        default_lifecycle_rule_pack,
+    )
+
+    # 1. Built-in pack lints cleanly with all 15 lifecycle rules covering every core workflow
+    built_in = default_lifecycle_rule_pack()
+    assert len(built_in.rules) == 15
+    assert not any(d.severity == "error" for d in lint_rule_pack(built_in))
+    declared_workflows = {
+        action.workflow
+        for rule in built_in.rules
+        for action in rule.then
+        if action.action == RuleActionType.DISPATCH_WORKFLOW
+    }
+    assert declared_workflows == {
+        "enrichment",
+        "two_stage_verification",
+        "mitigation_synthesis",
+        "code_remediation",
+        "regression_gate",
+        "re_score",
+        "pr_context_inheritance",
+        "naked_repro_gate",
+        "check_broken_invariants",
+        "zero_auth_rollback",
+    }
+
+    # 2. Preload disabled leaves rule store empty
+    empty_settings = WattleWardSettings(
+        data_dir=str(tmp_path / "empty"),
+        preload_default_rules=False,
+        enable_reactive_workflows=False,
+    )
+    async with WattleWardContainer(empty_settings) as empty_c:
+        assert await empty_c.rule_set_provider.list_packs() == []
+
+    # 3. Default startup automatically preloads `core-lifecycle-rules` v1 as ACTIVE
+    data_dir = str(tmp_path / "preloaded")
+    settings = WattleWardSettings(data_dir=data_dir, enable_reactive_workflows=False)
+    async with WattleWardContainer(settings) as container:
+        ptr = await container.rule_set_provider.get_pointer(DEFAULT_LIFECYCLE_PACK_ID)
+        assert ptr is not None
+        assert ptr.active_version == 1
+        assert ptr.updated_by == "system_preload"
+
+        # Enqueue lifecycle facts and verify preloaded rules fire automatically!
+        crit_vuln_fact = FactEnvelope(
+            fact_type=FactType.VULNERABILITY_OBSERVED,
+            source_watcher="github_org",
+            external_delivery_id="pre-crit-1",
+            ordering_key="svc:api",
+            subject_node_id="vuln:pre-crit-1",
+            subject_node_type=NodeType.VULNERABILITY,
+            payload=VulnerabilityFactPayload(
+                source_type=VulnerabilitySourceType.CVE,
+                cve_id="CVE-2026-9901",
+                cwe_id="CWE-89",
+                cwe_severity=9.8,
+                affected_service="svc:api",
+                enrichment_status=EnrichmentStatus.PENDING,
+            ),
+        ).with_computed_hash()
+        res1 = await container.enqueue_and_reconcile_fact(crit_vuln_fact, auto_drain=True)
+        fired1 = {m["rule_id"] for m in res1["reconciled"][0]["rules_fired"]}
+        assert "vuln_detected_dispatch_enrichment" in fired1
+        assert "vuln_critical_cvss_escalate" in fired1
+        v_node = await container.graph_service.get_node("vuln:pre-crit-1")
+        assert isinstance(v_node, VulnerabilityNode)
+        assert v_node.priority_score >= 90.0
+        assert v_node.exposure_alert_open is True
+
+        # Unused dependency fact gets deprioritized to 5.0 automatically
+        unused_fact = FactEnvelope(
+            fact_type=FactType.VULNERABILITY_OBSERVED,
+            source_watcher="repo_out_of_band",
+            external_delivery_id="pre-unused-1",
+            ordering_key="svc:api",
+            subject_node_id="vuln:pre-unused-1",
+            subject_node_type=NodeType.VULNERABILITY,
+            payload=VulnerabilityFactPayload(
+                source_type=VulnerabilitySourceType.CVE,
+                cve_id="CVE-2026-9902",
+                cwe_severity=7.5,
+                affected_service="svc:api",
+                enrichment_status=EnrichmentStatus.NOT_APPLICABLE,
+                dependency_in_use=False,
+                reachability_verdict=ReachabilityVerdict.UNREACHABLE,
+            ),
+        ).with_computed_hash()
+        res2 = await container.enqueue_and_reconcile_fact(unused_fact, auto_drain=True)
+        fired2 = {m["rule_id"] for m in res2["reconciled"][0]["rules_fired"]}
+        assert "vuln_unused_dependency_deprioritize" in fired2
+        v_unused = await container.graph_service.get_node("vuln:pre-unused-1")
+        assert isinstance(v_unused, VulnerabilityNode)
+        assert v_unused.priority_score == 5.0
+
+        # Merged PR + degraded control telemetry fire their preloaded lifecycle rules
+        pr_fact = FactEnvelope(
+            fact_type=FactType.PR_OBSERVED,
+            source_watcher="github_org",
+            external_delivery_id="pre-pr-1",
+            ordering_key="svc:api",
+            subject_node_id="pr:acme/api#99",
+            subject_node_type=NodeType.PR,
+            payload=PullRequestFactPayload(
+                repo="acme/api",
+                pr_number=99,
+                status=PRStatus.MERGED,
+                remediates_vuln_ids=["vuln:pre-crit-1"],
+            ),
+        ).with_computed_hash()
+        res3 = await container.enqueue_and_reconcile_fact(pr_fact, auto_drain=True)
+        wfs3 = {w["workflow"] for w in res3["reconciled"][0]["workflows_dispatched"]}
+        assert "naked_repro_gate" in wfs3
+
+        ctrl_fact = FactEnvelope(
+            fact_type=FactType.CONTROL_TELEMETRY_OBSERVED,
+            source_watcher="edge_telemetry",
+            external_delivery_id="pre-ctrl-1",
+            ordering_key="ctrl:edge-1",
+            subject_node_id="ctrl:edge-1",
+            subject_node_type=NodeType.CONTROL,
+            payload=ControlTelemetryFactPayload(
+                control_id="ctrl:edge-1",
+                health_check_status="degraded",
+                error_5xx_delta_pct=0.2,
+                p99_latency_delta_ms=1.0,
+            ),
+        ).with_computed_hash()
+        res4 = await container.enqueue_and_reconcile_fact(ctrl_fact, auto_drain=True)
+        fired4 = {m["rule_id"] for m in res4["reconciled"][0]["rules_fired"]}
+        wfs4 = {w["workflow"] for w in res4["reconciled"][0]["workflows_dispatched"]}
+        assert "control_degraded_telemetry_emits_anomaly" in fired4
+        assert {"zero_auth_rollback", "re_score"}.issubset(wfs4)
+
+        # Confirmed vuln dispatches BOTH mitigation_synthesis & code_remediation
+        confirmed_fact = FactEnvelope(
+            fact_type=FactType.VULNERABILITY_OBSERVED,
+            source_watcher="oracle",
+            external_delivery_id="pre-conf-1",
+            ordering_key="svc:api",
+            subject_node_id="vuln:pre-conf-1",
+            subject_node_type=NodeType.VULNERABILITY,
+            payload=VulnerabilityFactPayload(
+                source_type=VulnerabilitySourceType.CVE,
+                cve_id="CVE-2026-9903",
+                cwe_severity=8.2,
+                affected_service="svc:api",
+                enrichment_status=EnrichmentStatus.VALIDATED,
+                repro_status=ReproStatus.CONFIRMED,
+            ),
+        ).with_computed_hash()
+        res5 = await container.enqueue_and_reconcile_fact(confirmed_fact, auto_drain=True)
+        wfs5 = {w["workflow"] for w in res5["reconciled"][0]["workflows_dispatched"]}
+        assert {"mitigation_synthesis", "code_remediation", "two_stage_verification"}.issubset(wfs5)
+
+        # Canary deploy -> regression_gate; open PR -> pr_context_inheritance; docs -> check_broken_invariants
+        canary_fact = FactEnvelope(
+            fact_type=FactType.DEPLOYMENT_OBSERVED,
+            source_watcher="deployments",
+            external_delivery_id="pre-canary-1",
+            ordering_key="svc:api",
+            subject_node_id="dep:api-canary",
+            subject_node_type=NodeType.DEPLOYMENT,
+            payload=DeploymentFactPayload(
+                service_id="svc:api",
+                environment_id="env:api-stg",
+                rollout_state=RolloutState.CANARY,
+                image_digest="sha256:canary999",
+            ),
+        ).with_computed_hash()
+        res6 = await container.enqueue_and_reconcile_fact(canary_fact, auto_drain=True)
+        assert {w["workflow"] for w in res6["reconciled"][0]["workflows_dispatched"]} == {
+            "regression_gate"
+        }
+
+        open_pr_fact = FactEnvelope(
+            fact_type=FactType.PR_OBSERVED,
+            source_watcher="github_org",
+            external_delivery_id="pre-pr-open-1",
+            ordering_key="svc:api",
+            subject_node_id="pr:acme/api#100",
+            subject_node_type=NodeType.PR,
+            payload=PullRequestFactPayload(repo="acme/api", pr_number=100, status=PRStatus.OPEN),
+        ).with_computed_hash()
+        res7 = await container.enqueue_and_reconcile_fact(open_pr_fact, auto_drain=True)
+        assert {w["workflow"] for w in res7["reconciled"][0]["workflows_dispatched"]} == {
+            "pr_context_inheritance"
+        }
+
+        docs_fact = FactEnvelope(
+            fact_type=FactType.DOCS_INVARIANT_OBSERVED,
+            source_watcher="docs",
+            external_delivery_id="pre-docs-1",
+            ordering_key="svc:api",
+            subject_node_id="adr:ADR-42",
+            subject_node_type=NodeType.ADR,
+            payload=DocsInvariantFactPayload(
+                doc_kind="adr",
+                title="Zero-Auth Rollback",
+                invariants=["no_auth_on_rollback"],
+            ),
+        ).with_computed_hash()
+        res8 = await container.enqueue_and_reconcile_fact(docs_fact, auto_drain=True)
+        assert {w["workflow"] for w in res8["reconciled"][0]["workflows_dispatched"]} == {
+            "check_broken_invariants"
+        }
+
+        # Verify container._dispatch_reconciler_workflow routes intents cleanly
+        await container._dispatch_reconciler_workflow(
+            EffectiveWorkflowTrigger(
+                workflow="check_broken_invariants",
+                target_node_id="adr:ADR-42",
+                rule_id="docs_invariant_changed_checks_broken_invariants",
+                pack_id=DEFAULT_LIFECYCLE_PACK_ID,
+            )
+        )
+        await container._dispatch_reconciler_workflow(
+            EffectiveWorkflowTrigger(
+                workflow="pr_context_inheritance",
+                target_node_id="pr:acme/api#100",
+                rule_id="pr_opened_triggers_context_inheritance",
+                pack_id=DEFAULT_LIFECYCLE_PACK_ID,
+            )
+        )
+        await container._dispatch_reconciler_workflow(
+            EffectiveWorkflowTrigger(
+                workflow="re_score",
+                target_node_id="vuln:pre-crit-1",
+                rule_id="prod_ring0_rollout_escalates_open_vulns",
+                pack_id=DEFAULT_LIFECYCLE_PACK_ID,
+            )
+        )
+        await container._dispatch_reconciler_workflow(
+            EffectiveWorkflowTrigger(
+                workflow="regression_gate",
+                target_node_id="dep:api-canary",
+                rule_id="canary_deployment_triggers_regression_gate",
+                pack_id=DEFAULT_LIFECYCLE_PACK_ID,
+            )
+        )
+
+        # Roll back the preloaded pack -> restarting container MUST NOT clobber the rollback!
+        await container.rule_governance.rollback_rule_pack(
+            DEFAULT_LIFECYCLE_PACK_ID, reason="operator_override"
+        )
+
+    async with WattleWardContainer(settings) as restarted:
+        ptr_after = await restarted.rule_set_provider.get_pointer(DEFAULT_LIFECYCLE_PACK_ID)
+        assert ptr_after is not None
+        assert ptr_after.active_version is None
+        assert ptr_after.version_states["1"] == RulePackState.ROLLED_BACK
