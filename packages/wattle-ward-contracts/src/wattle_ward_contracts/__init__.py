@@ -6,6 +6,7 @@ from wattle_ward_contracts.enrichment_contract import (
     EnrichmentProviderContractSuite,
     RepoInspectorContractSuite,
 )
+from wattle_ward_contracts.facts_contract import FactQueueContractSuite
 from wattle_ward_contracts.gate_contract import (
     CalibratedDecisionModelContractSuite,
     GateStateStoreContractSuite,
@@ -13,6 +14,7 @@ from wattle_ward_contracts.gate_contract import (
 from wattle_ward_contracts.graph_contract import GraphStoreContractSuite
 from wattle_ward_contracts.ledger_contract import LedgerStoreContractSuite
 from wattle_ward_contracts.replay_contract import TrafficReplayEngineContractSuite
+from wattle_ward_contracts.rules_contract import RuleSetProviderContractSuite
 from wattle_ward_contracts.sandbox_contract import SandboxRunnerContractSuite
 from wattle_ward_contracts.security_contract import (
     EdgeEnforcerContractSuite,
@@ -29,12 +31,14 @@ __all__ = [
     "EdgeEnforcerContractSuite",
     "EnrichmentProviderContractSuite",
     "EventBusContractSuite",
+    "FactQueueContractSuite",
     "GateStateStoreContractSuite",
     "GraphStoreContractSuite",
     "KeyVerifierContractSuite",
     "LedgerStoreContractSuite",
     "MetricsProviderContractSuite",
     "RepoInspectorContractSuite",
+    "RuleSetProviderContractSuite",
     "SandboxRunnerContractSuite",
     "TelemetryProviderContractSuite",
     "TrafficReplayEngineContractSuite",

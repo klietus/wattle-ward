@@ -22,3 +22,6 @@ class AWSAdapterConfig(BaseModel):
     kms_key_id: str = "alias/wattle-ward-hitl-verifier"
     waf_web_acl_arn: str = ""
     cloudwatch_namespace: str = "WattleWard"
+    sqs_fact_queue_url: str = ""
+    sqs_fact_dlq_url: str = ""
+    s3_rules_prefix: str = "rules"

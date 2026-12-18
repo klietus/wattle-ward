@@ -12,9 +12,11 @@ from wattle_ward_core.ports.execution import (
     SynthesisAgent,
     TrafficReplayEngine,
 )
+from wattle_ward_core.ports.facts import EnqueueReceipt, FactDeadLetter, FactQueue, LeasedFact
 from wattle_ward_core.ports.graph import GraphStore, TraversalResult
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import (
     AuthorizedKey,
     EdgeEnforcer,
@@ -37,17 +39,22 @@ __all__ = [
     "DefenseAgent",
     "EdgeEnforcer",
     "EnforcementReceipt",
+    "EnqueueReceipt",
     "EnrichmentProvider",
     "EventBus",
+    "FactDeadLetter",
+    "FactQueue",
     "GateStateStore",
     "GraphStore",
     "KeyVerifier",
+    "LeasedFact",
     "LedgerStore",
     "MetricsProvider",
     "NoopMetricsProvider",
     "NoopTelemetryProvider",
     "RemediationAgent",
     "RepoInspector",
+    "RuleSetProvider",
     "SandboxExecutionResult",
     "SandboxHandle",
     "SandboxRunner",

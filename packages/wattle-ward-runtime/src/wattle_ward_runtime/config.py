@@ -35,6 +35,9 @@ class WattleWardSettings(BaseSettings):
     sandbox_backend: str = "local"
     key_verifier_backend: str = "local"
     enforcer_backend: str = "local"
+    fact_queue_backend: str = "local"
+    rules_backend: str = "local"
+    rules_dir: str | None = None
 
     # Calibrated Decision Model (local | jev via TypeSafe AI System One API)
     decision_model_provider: str = "local"
@@ -99,6 +102,7 @@ class WattleWardSettings(BaseSettings):
     def to_adapter_config(self) -> dict[str, Any]:
         return {
             "data_dir": self.data_dir,
+            "rules_dir": self.rules_dir,
             "max_hops": self.max_hops,
             "decision_model_backend": self.decision_model_backend,
             "jev_endpoint": self.jev_endpoint,

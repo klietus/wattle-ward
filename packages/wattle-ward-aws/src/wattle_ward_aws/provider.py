@@ -7,9 +7,11 @@ from typing import Any
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.execution import SandboxRunner
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider
 
@@ -24,6 +26,8 @@ from wattle_ward_aws.runtime_stubs import (
     FirecrackerEC2SandboxRunner,
 )
 from wattle_ward_aws.s3_cas import S3ObjectLockArtifactStore
+from wattle_ward_aws.s3_rule_store import S3RuleSetProvider
+from wattle_ward_aws.sqs_fact_queue import SQSFIFOFactQueue
 
 
 class AWSAdapterProvider:
@@ -61,3 +65,9 @@ class AWSAdapterProvider:
 
     def build_metrics_provider(self, config: dict[str, Any]) -> MetricsProvider:
         return CloudWatchMetricsProvider(self._cfg(config))
+
+    def build_fact_queue(self, config: dict[str, Any]) -> FactQueue:
+        return SQSFIFOFactQueue(self._cfg(config))
+
+    def build_rule_set_provider(self, config: dict[str, Any]) -> RuleSetProvider:
+        return S3RuleSetProvider(self._cfg(config))

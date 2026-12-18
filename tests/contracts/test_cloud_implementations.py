@@ -23,29 +23,37 @@ from wattle_ward_aws.runtime_stubs import (
     FirecrackerEC2SandboxRunner,
 )
 from wattle_ward_aws.s3_cas import S3ObjectLockArtifactStore
+from wattle_ward_aws.s3_rule_store import S3RuleSetProvider
+from wattle_ward_aws.sqs_fact_queue import SQSFIFOFactQueue
 from wattle_ward_contracts import (
     ArtifactStoreContractSuite,
     EdgeEnforcerContractSuite,
     EventBusContractSuite,
+    FactQueueContractSuite,
     GateStateStoreContractSuite,
     GraphStoreContractSuite,
     KeyVerifierContractSuite,
     LedgerStoreContractSuite,
     MetricsProviderContractSuite,
+    RuleSetProviderContractSuite,
     SandboxRunnerContractSuite,
 )
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.execution import SandboxRunner
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider
 from wattle_ward_gcp.cloud_monitoring_metrics import CloudMonitoringMetricsProvider
 from wattle_ward_gcp.config import GCPAdapterConfig
 from wattle_ward_gcp.firestore_ledger import FirestoreGateStateStore, FirestoreLedgerStore
 from wattle_ward_gcp.gcs_cas import GCSWormArtifactStore
+from wattle_ward_gcp.gcs_rule_store import GCSRuleSetProvider
+from wattle_ward_gcp.pubsub_fact_queue import PubSubOrderedFactQueue
 from wattle_ward_gcp.runtime_stubs import (
     CloudArmorEnforcer,
     CloudKMSKeyVerifier,
@@ -93,6 +101,107 @@ class FakeS3Client:
         if (Bucket, Key) not in self.objects:
             raise _FakeAWSError("NoSuchKey")
         return {"Body": _FakeBody(self.objects[(Bucket, Key)])}
+
+    def list_objects_v2(self, *, Bucket: str, Prefix: str = "") -> dict[str, Any]:
+        contents = [
+            {"Key": key}
+            for (bkt, key) in sorted(self.objects.keys())
+            if bkt == Bucket and key.startswith(Prefix)
+        ]
+        return {"Contents": contents}
+
+
+class FakeSQSFIFOClient:
+    """Faithful in-memory SQS FIFO double enforcing MessageGroupId exclusivity & deduplication."""
+
+    def __init__(self) -> None:
+        self._seq = 0
+        self._dedup: dict[str, tuple[int, str]] = {}
+        self._queue: list[dict[str, Any]] = []
+        self._in_flight: dict[str, dict[str, Any]] = {}
+
+    def send_message(
+        self,
+        *,
+        QueueUrl: str,
+        MessageBody: str,
+        MessageGroupId: str,
+        MessageDeduplicationId: str,
+    ) -> dict[str, Any]:
+        del QueueUrl
+        if MessageDeduplicationId in self._dedup:
+            seq, fact_id = self._dedup[MessageDeduplicationId]
+            return {"SequenceNumber": str(seq), "Deduplicated": True, "FactId": fact_id}
+        self._seq += 1
+        body_obj = json.loads(MessageBody)
+        fact_id = str(body_obj.get("fact_id", ""))
+        self._dedup[MessageDeduplicationId] = (self._seq, fact_id)
+        self._queue.append(
+            {
+                "seq": self._seq,
+                "group": MessageGroupId,
+                "body": MessageBody,
+                "attempts": 0,
+            }
+        )
+        return {"SequenceNumber": str(self._seq), "Deduplicated": False, "FactId": fact_id}
+
+    def receive_message(
+        self,
+        *,
+        QueueUrl: str,
+        MaxNumberOfMessages: int = 10,
+        VisibilityTimeout: int = 30,
+        AttributeNames: list[str] | None = None,
+    ) -> dict[str, Any]:
+        del QueueUrl, VisibilityTimeout, AttributeNames
+        busy_groups = {m["group"] for m in self._in_flight.values()}
+        messages: list[dict[str, Any]] = []
+        remaining: list[dict[str, Any]] = []
+        for item in self._queue:
+            if len(messages) < MaxNumberOfMessages and item["group"] not in busy_groups:
+                item["attempts"] += 1
+                receipt = f"rcpt-{item['seq']}-{item['attempts']}"
+                busy_groups.add(item["group"])
+                self._in_flight[receipt] = item
+                messages.append(
+                    {
+                        "ReceiptHandle": receipt,
+                        "Body": item["body"],
+                        "Attributes": {
+                            "SequenceNumber": str(item["seq"]),
+                            "ApproximateReceiveCount": str(item["attempts"]),
+                        },
+                    }
+                )
+            else:
+                remaining.append(item)
+        self._queue = remaining
+        return {"Messages": messages}
+
+    def delete_message(self, *, QueueUrl: str, ReceiptHandle: str) -> dict[str, Any]:
+        del QueueUrl
+        self._in_flight.pop(ReceiptHandle, None)
+        return {}
+
+    def change_message_visibility(
+        self, *, QueueUrl: str, ReceiptHandle: str, VisibilityTimeout: int
+    ) -> dict[str, Any]:
+        del QueueUrl, VisibilityTimeout
+        item = self._in_flight.pop(ReceiptHandle, None)
+        if item is not None:
+            self._queue.insert(0, item)
+            self._queue.sort(key=lambda x: int(x["seq"]))
+        return {}
+
+    def get_queue_attributes(self, *, QueueUrl: str, AttributeNames: list[str]) -> dict[str, Any]:
+        del QueueUrl, AttributeNames
+        return {
+            "Attributes": {
+                "ApproximateNumberOfMessages": str(len(self._queue)),
+                "ApproximateNumberOfMessagesNotVisible": str(len(self._in_flight)),
+            }
+        }
 
 
 class FakeNeptuneClient:
@@ -311,6 +420,10 @@ class _FakeGCSBlob:
         self._store = store
         self._name = name
 
+    @property
+    def name(self) -> str:
+        return self._name
+
     def exists(self) -> bool:
         return self._name in self._store
 
@@ -331,6 +444,80 @@ class FakeGCSBucket:
 
     def blob(self, name: str) -> _FakeGCSBlob:
         return _FakeGCSBlob(self.blobs, name)
+
+    def list_blobs(self, *, prefix: str = "") -> list[_FakeGCSBlob]:
+        return [
+            _FakeGCSBlob(self.blobs, name)
+            for name in sorted(self.blobs.keys())
+            if name.startswith(prefix)
+        ]
+
+
+class FakePubSubOrderedBroker:
+    """Faithful in-memory GCP Pub/Sub ordered delivery publisher + subscriber double."""
+
+    def __init__(self) -> None:
+        self._queue: list[dict[str, Any]] = []
+        self._in_flight: dict[str, dict[str, Any]] = {}
+        self._ack_seq = 0
+
+    def publish(self, topic: str, data: bytes, **attrs: Any) -> Any:
+        del topic
+        self._queue.append(
+            {
+                "data": data,
+                "ordering_key": str(attrs.get("ordering_key", "")),
+                "attributes": {k: str(v) for k, v in attrs.items()},
+                "attempts": 0,
+            }
+        )
+
+        class _DoneFuture:
+            def result(self, timeout: float | None = None) -> str:
+                del timeout
+                return "msg-ok"
+
+        return _DoneFuture()
+
+    def pull(self, *, request: dict[str, Any]) -> dict[str, Any]:
+        max_messages = int(request.get("max_messages", 10))
+        busy_keys = {m["ordering_key"] for m in self._in_flight.values()}
+        received: list[dict[str, Any]] = []
+        remaining: list[dict[str, Any]] = []
+        for item in self._queue:
+            if len(received) < max_messages and item["ordering_key"] not in busy_keys:
+                self._ack_seq += 1
+                item["attempts"] += 1
+                ack_id = f"ack-{self._ack_seq}"
+                busy_keys.add(item["ordering_key"])
+                self._in_flight[ack_id] = item
+                received.append(
+                    {
+                        "ack_id": ack_id,
+                        "delivery_attempt": item["attempts"],
+                        "message": {
+                            "data": item["data"],
+                            "attributes": item["attributes"],
+                        },
+                    }
+                )
+            else:
+                remaining.append(item)
+        self._queue = remaining
+        return {"received_messages": received}
+
+    def acknowledge(self, *, request: dict[str, Any]) -> None:
+        for ack_id in request.get("ack_ids", []):
+            self._in_flight.pop(str(ack_id), None)
+
+    def modify_ack_deadline(self, *, request: dict[str, Any]) -> None:
+        for ack_id in request.get("ack_ids", []):
+            item = self._in_flight.pop(str(ack_id), None)
+            if item is not None:
+                self._queue.insert(0, item)
+
+    def pending_count(self) -> int:
+        return len(self._queue)
 
 
 class _FakeSpannerRunner:
@@ -739,3 +926,34 @@ class TestGCPCloudMonitoringMetricsContract(MetricsProviderContractSuite):
         return CloudMonitoringMetricsProvider(
             GCPAdapterConfig(), client=FakeCloudMonitoringClient()
         )
+
+
+class TestAWSSQSFactQueueContract(FactQueueContractSuite):
+    @pytest.fixture
+    async def fact_queue(self) -> AsyncIterator[FactQueue]:
+        queue = SQSFIFOFactQueue(AWSAdapterConfig(), client=FakeSQSFIFOClient())
+        await queue.initialize()
+        yield queue
+        await queue.close()
+
+
+class TestAWSS3RuleSetProviderContract(RuleSetProviderContractSuite):
+    @pytest.fixture
+    def rule_set_provider(self) -> RuleSetProvider:
+        return S3RuleSetProvider(AWSAdapterConfig(), client=FakeS3Client())
+
+
+class TestGCPPubSubFactQueueContract(FactQueueContractSuite):
+    @pytest.fixture
+    async def fact_queue(self) -> AsyncIterator[FactQueue]:
+        broker = FakePubSubOrderedBroker()
+        queue = PubSubOrderedFactQueue(GCPAdapterConfig(), publisher=broker, subscriber=broker)
+        await queue.initialize()
+        yield queue
+        await queue.close()
+
+
+class TestGCPGCSRuleSetProviderContract(RuleSetProviderContractSuite):
+    @pytest.fixture
+    def rule_set_provider(self) -> RuleSetProvider:
+        return GCSRuleSetProvider(GCPAdapterConfig(), bucket=FakeGCSBucket())

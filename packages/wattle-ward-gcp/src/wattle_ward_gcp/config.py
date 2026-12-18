@@ -21,3 +21,7 @@ class GCPAdapterConfig(BaseModel):
     cloud_kms_keyring: str = "wattle-ward-hitl-keyring"
     cloud_armor_policy: str = "wattle-ward-edge-policy"
     monitoring_metric_prefix: str = "custom.googleapis.com/wattle_ward"
+    pubsub_fact_topic: str = "wattle-ward-facts"
+    pubsub_fact_subscription: str = "wattle-ward-facts-reconciler"
+    pubsub_fact_dlq_topic: str = ""
+    gcs_rules_prefix: str = "rules"

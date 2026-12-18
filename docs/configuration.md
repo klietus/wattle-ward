@@ -13,7 +13,7 @@ Wattle Ward uses 12-factor configuration via `WattleWardSettings` (`packages/wat
 | `WATTLE_PORT` | `8000` | Listen port for `wattle-ward serve`. |
 | `WATTLE_DATA_DIR` | `<tempdir>/wattle-ward` | Local directory for SQLite WAL DB (`wattle_ward.db`) and WORM CAS (`cas/`). Use `:memory:` for ephemeral runs/tests. |
 | `WATTLE_WEBHOOK_SECRET` | *(unset)* | Shared HMAC-SHA256 secret verifying `X-Wattle-Signature-256` / `X-Hub-Signature-256` on `/webhooks/*`. Ignored on `/emergency/rollback/{vuln_id}` (intentionally zero-auth). |
-| `WATTLE_MCP_MODE` | `readonly` | Default MCP privilege scope (`readonly` = 7 query tools, `full` = all 12 tools). Overridden by `--mode`. |
+| `WATTLE_MCP_MODE` | `readonly` | Default MCP privilege scope (`readonly` = 15 query/designer/dry-run tools, `full` = all 26 tools). Overridden by `--mode`. |
 | `WATTLE_MAX_HOPS` | `8` | Maximum reactive `EventBus` cascade hops before `LoopLimitExceededError` halts recursion. |
 | `WATTLE_HITL_TOKEN_TTL_SECONDS` | `3600` | Expiry window (seconds) for Ed25519 HITL enforcement signing challenges and tokens. |
 | `WATTLE_ENABLE_REACTIVE_WORKFLOWS` | `true` | Automatically registers default reactive workflow subscriptions on startup. |
@@ -34,6 +34,9 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_SANDBOX_BACKEND` | `local` | `local` (Subprocess), `aws` (Firecracker EC2), `gcp` (gVisor GCE), or custom (e.g., Docker / SaaS staging runner) |
 | `WATTLE_KEY_VERIFIER_BACKEND` | `local` | `local` (Ed25519 Registry), `aws` (AWS KMS), `gcp` (Cloud KMS), or custom |
 | `WATTLE_ENFORCER_BACKEND` | `local` | `local` (In-Memory), `aws` (AWS WAF/Envoy), `gcp` (Cloud Armor), or custom |
+| `WATTLE_FACT_QUEUE_BACKEND` | `local` | `local` (`SQLiteFIFOFactQueue`), `aws` (`SQSFIFOFactQueue`), `gcp` (`PubSubOrderedFactQueue`), or custom |
+| `WATTLE_RULES_BACKEND` | `local` | `local` (`FlatFileRuleSetProvider`), `aws` (`S3RuleSetProvider`), `gcp` (`GCSRuleSetProvider`), or custom |
+| `WATTLE_RULES_DIR` | `<data_dir>/rules` | Flat filesystem directory for versioned rule packs, pointers, and proposals when `WATTLE_RULES_BACKEND=local` |
 
 ---
 

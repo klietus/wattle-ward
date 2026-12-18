@@ -15,9 +15,11 @@ from wattle_ward_core.ports.execution import (
     SynthesisAgent,
     TrafficReplayEngine,
 )
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import (
     MetricsProvider,
@@ -205,3 +207,15 @@ class ProviderRegistry:
             provider.build_remediation_agent(config),
             provider.build_replay_engine(config),
         )
+
+    def build_fact_queue(self, provider_name: str, config: dict[str, Any]) -> FactQueue:
+        provider = self.get_adapter_provider(provider_name)
+        queue: FactQueue = provider.build_fact_queue(config)
+        return queue
+
+    def build_rule_set_provider(
+        self, provider_name: str, config: dict[str, Any]
+    ) -> RuleSetProvider:
+        provider = self.get_adapter_provider(provider_name)
+        store: RuleSetProvider = provider.build_rule_set_provider(config)
+        return store

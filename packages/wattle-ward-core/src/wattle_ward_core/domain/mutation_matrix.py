@@ -165,9 +165,22 @@ MUTATION_MATRIX: dict[NodeType, NodeMutationRule] = {
     ),
     NodeType.PR: NodeMutationRule(
         allowed_mutators=frozenset(
-            {MutatorPrincipal.GITHUB_WATCHER, MutatorPrincipal.SYSTEM_ADMIN}
+            {
+                MutatorPrincipal.GITHUB_WATCHER,
+                MutatorPrincipal.SYMBOLIC_RECONCILER,
+                MutatorPrincipal.SYSTEM_ADMIN,
+            }
         ),
-        field_restrictions={},
+        field_restrictions={
+            MutatorPrincipal.SYMBOLIC_RECONCILER: frozenset(
+                {
+                    "inherited_compliance",
+                    "inherited_trust_ring",
+                    "inherited_invariants",
+                    "extensions",
+                }
+            ),
+        },
     ),
     NodeType.DEPLOYMENT: NodeMutationRule(
         allowed_mutators=frozenset(
@@ -183,6 +196,7 @@ MUTATION_MATRIX: dict[NodeType, NodeMutationRule] = {
                 MutatorPrincipal.ORACLE_RUNNER,
                 MutatorPrincipal.NAKED_REPRO_GATE,
                 MutatorPrincipal.BLAST_RADIUS_SCORER,
+                MutatorPrincipal.SYMBOLIC_RECONCILER,
                 MutatorPrincipal.ROLLBACK_CIRCUIT_BREAKER,
                 MutatorPrincipal.SYSTEM_ADMIN,
             }
@@ -245,6 +259,16 @@ MUTATION_MATRIX: dict[NodeType, NodeMutationRule] = {
                     "exposure_tier",
                     "trust_ring",
                     "data_sensitivity",
+                }
+            ),
+            MutatorPrincipal.SYMBOLIC_RECONCILER: frozenset(
+                {
+                    "priority_score",
+                    "exposure_tier",
+                    "trust_ring",
+                    "data_sensitivity",
+                    "exposure_alert_open",
+                    "extensions",
                 }
             ),
             MutatorPrincipal.ROLLBACK_CIRCUIT_BREAKER: frozenset({"exposure_alert_open"}),

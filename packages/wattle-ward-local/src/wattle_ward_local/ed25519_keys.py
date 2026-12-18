@@ -11,6 +11,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from wattle_ward_core.domain.governance import AttestationChallenge, HITLAttestationToken
+from wattle_ward_core.domain.rules import (
+    RulePromotionAttestationToken,
+    RulePromotionChallenge,
+)
 from wattle_ward_core.ports.security import AuthorizedKey
 
 
@@ -26,6 +30,20 @@ class Ed25519KeyPair:
 
     def sign_challenge(self, challenge: AttestationChallenge) -> HITLAttestationToken:
         unsigned = HITLAttestationToken(
+            issued_at=challenge.issued_at,
+            expires_at=challenge.expires_at,
+            subject=challenge.subject,
+            signer_identity=self.authorized_key.signer_identity,
+            key_id=self.authorized_key.key_id,
+            signature="",
+        )
+        sig_hex = self.sign_bytes(unsigned.canonical_signing_bytes())
+        return unsigned.model_copy(update={"signature": sig_hex})
+
+    def sign_rule_promotion_challenge(
+        self, challenge: RulePromotionChallenge
+    ) -> RulePromotionAttestationToken:
+        unsigned = RulePromotionAttestationToken(
             issued_at=challenge.issued_at,
             expires_at=challenge.expires_at,
             subject=challenge.subject,

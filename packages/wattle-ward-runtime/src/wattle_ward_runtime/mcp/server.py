@@ -1,4 +1,4 @@
-"""FastMCP server with --mode readonly (developer & telemetry queries) and --mode full (all 15 tools)."""
+"""FastMCP server with --mode readonly (15 query/designer/dry-run tools) and --mode full (all 26 tools)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,14 @@ from wattle_ward_core.domain.enums import (
     NodeType,
     ReproStatus,
 )
+from wattle_ward_core.domain.facts import FactEnvelope
 from wattle_ward_core.domain.governance import HITLAttestationToken
 from wattle_ward_core.domain.nodes.control import ControlNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
+from wattle_ward_core.domain.rules import (
+    RulePackManifest,
+    RulePromotionAttestationToken,
+)
 from wattle_ward_core.domain.telemetry import MetricNames
 
 from wattle_ward_runtime.container import WattleWardContainer
@@ -188,6 +193,82 @@ def build_mcp_server(
             container.list_application_environments(application_id),
         )
 
+    @mcp.tool()
+    async def describe_rule_dsl() -> dict[str, Any]:
+        """Return Fact schemas, operators, allowed target fields, and Mutation Matrix limits for rule authoring."""
+
+        async def _run() -> dict[str, Any]:
+            return container.rule_designer.describe_rule_dsl()
+
+        return await _instrument("describe_rule_dsl", _run())
+
+    @mcp.tool()
+    async def list_rule_packs() -> list[dict[str, Any]]:
+        """List all flat-storage rule packs with active, shadow, and previous versions plus history."""
+
+        async def _run() -> list[dict[str, Any]]:
+            pointers = await container.rule_set_provider.list_packs()
+            return [p.model_dump(mode="json") for p in pointers]
+
+        return await _instrument("list_rule_packs", _run())
+
+    @mcp.tool()
+    async def get_rule_pack(
+        pack_id: str,
+        version: int | None = None,
+    ) -> dict[str, Any]:
+        """Fetch an immutable RulePackManifest (defaults to the active version, or latest)."""
+
+        async def _run() -> dict[str, Any]:
+            target_version = version
+            if target_version is None:
+                ptr = await container.rule_set_provider.get_pointer(pack_id)
+                if ptr is None:
+                    return {"error": f"Rule pack '{pack_id}' not found"}
+                target_version = ptr.active_version or ptr.latest_version
+                if not target_version:
+                    return {"error": f"Rule pack '{pack_id}' has no stored versions"}
+            manifest = await container.rule_set_provider.get_pack_version(pack_id, target_version)
+            if manifest is None:
+                return {"error": f"Rule pack '{pack_id}@v{target_version}' not found"}
+            return manifest.model_dump(mode="json")
+
+        return await _instrument("get_rule_pack", _run())
+
+    @mcp.tool()
+    async def dry_run_evaluate_rule_pack(
+        candidate_manifest: dict[str, Any],
+        sample_facts: list[dict[str, Any]] | None = None,
+        target_node_ids: list[str] | None = None,
+        include_active_diff: bool = True,
+    ) -> dict[str, Any]:
+        """Run a proposed rule pack against the LIVE Symbolic Graph with ZERO side effects and return effective diffs."""
+
+        async def _run() -> dict[str, Any]:
+            parsed_manifest = RulePackManifest.model_validate(candidate_manifest)
+            parsed_facts = (
+                [FactEnvelope.model_validate(item) for item in sample_facts]
+                if sample_facts
+                else None
+            )
+            report = await container.rule_dry_run_evaluator.dry_run_evaluate(
+                candidate_manifest=parsed_manifest,
+                sample_facts=parsed_facts,
+                target_node_ids=target_node_ids,
+                include_active_diff=include_active_diff,
+            )
+            return report.model_dump(mode="json")
+
+        return await _instrument("dry_run_evaluate_rule_pack", _run())
+
+    @mcp.tool()
+    async def inspect_fact_queue_status(dlq_limit: int = 20) -> dict[str, Any]:
+        """Inspect FIFO FactQueue depths, recent dead letters, and passive shadow rule diffs."""
+        return await _instrument(
+            "inspect_fact_queue_status",
+            container.inspect_fact_queue_status(dlq_limit=max(0, min(dlq_limit, 200))),
+        )
+
     # ------------------------------------------------------------------
     # Full AppSec Operational & Governance Tools (ONLY in --mode full)
     # ------------------------------------------------------------------
@@ -244,5 +325,97 @@ def build_mcp_server(
                 trigger_source="manual_mcp",
             )
             return receipt.model_dump(mode="json")
+
+        @mcp.tool()
+        async def propose_rule_pack(
+            manifest: dict[str, Any],
+            proposed_by: str,
+            rationale: str = "",
+        ) -> dict[str, Any]:
+            """Persist a new immutable candidate RulePackManifest version in `proposed` state."""
+
+            async def _run() -> dict[str, Any]:
+                parsed = RulePackManifest.model_validate(manifest)
+                proposal = await container.rule_governance.propose_pack(
+                    parsed, proposed_by=proposed_by, rationale=rationale
+                )
+                return proposal.model_dump(mode="json")
+
+            return await _instrument("propose_rule_pack", _run())
+
+        @mcp.tool()
+        async def validate_rule_pack_proposal(
+            proposal_id: str,
+            sample_facts: list[dict[str, Any]] | None = None,
+        ) -> dict[str, Any]:
+            """Run static linting + live-graph dry-run replay to advance a proposal to `validated`."""
+
+            async def _run() -> dict[str, Any]:
+                parsed_facts = (
+                    [FactEnvelope.model_validate(item) for item in sample_facts]
+                    if sample_facts
+                    else None
+                )
+                proposal = await container.rule_governance.validate_proposal(
+                    proposal_id, sample_facts=parsed_facts
+                )
+                return proposal.model_dump(mode="json")
+
+            return await _instrument("validate_rule_pack_proposal", _run())
+
+        @mcp.tool()
+        async def deploy_shadow_rule_pack(
+            proposal_id: str,
+            actor: str = "appsec",
+        ) -> dict[str, Any]:
+            """Attach a validated rule pack proposal as live passive shadow version for diff telemetry."""
+
+            async def _run() -> dict[str, Any]:
+                pointer = await container.rule_governance.deploy_shadow_pack(
+                    proposal_id, actor=actor
+                )
+                return pointer.model_dump(mode="json")
+
+            return await _instrument("deploy_shadow_rule_pack", _run())
+
+        @mcp.tool()
+        async def request_rule_promotion_challenge(proposal_id: str) -> dict[str, Any]:
+            """Mint a single-use Ed25519 challenge-nonce payload to authorize promoting a rule pack."""
+
+            async def _run() -> dict[str, Any]:
+                challenge = await container.rule_governance.request_promotion_challenge(proposal_id)
+                return challenge.model_dump(mode="json")
+
+            return await _instrument("request_rule_promotion_challenge", _run())
+
+        @mcp.tool()
+        async def promote_rule_pack(token: dict[str, Any]) -> dict[str, Any]:
+            """Verify signed Ed25519 HITL attestation token, burn nonce, and promote rule pack to ACTIVE."""
+
+            async def _run() -> dict[str, Any]:
+                parsed = RulePromotionAttestationToken.model_validate(token)
+                pointer = await container.rule_governance.promote_rule_pack(parsed)
+                return pointer.model_dump(mode="json")
+
+            return await _instrument("promote_rule_pack", _run())
+
+        @mcp.tool()
+        async def rollback_rule_pack(
+            pack_id: str,
+            reason: str,
+            target_version: int | None = None,
+        ) -> dict[str, Any]:
+            """ZERO-AUTH <100ms atomic rule pack rollback to previous active version (bypasses FIFO queue)."""
+
+            async def _run() -> dict[str, Any]:
+                receipt = await container.rule_governance.rollback_rule_pack(
+                    pack_id,
+                    reason=reason,
+                    target_version=target_version,
+                    trigger_source="manual_mcp",
+                )
+                return receipt.model_dump(mode="json")
+
+            return await _instrument("rollback_rule_pack", _run())
 
     return mcp

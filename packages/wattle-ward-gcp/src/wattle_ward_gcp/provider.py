@@ -7,9 +7,11 @@ from typing import Any
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.execution import SandboxRunner
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider
 
@@ -17,6 +19,8 @@ from wattle_ward_gcp.cloud_monitoring_metrics import CloudMonitoringMetricsProvi
 from wattle_ward_gcp.config import GCPAdapterConfig
 from wattle_ward_gcp.firestore_ledger import FirestoreGateStateStore, FirestoreLedgerStore
 from wattle_ward_gcp.gcs_cas import GCSWormArtifactStore
+from wattle_ward_gcp.gcs_rule_store import GCSRuleSetProvider
+from wattle_ward_gcp.pubsub_fact_queue import PubSubOrderedFactQueue
 from wattle_ward_gcp.runtime_stubs import (
     CloudArmorEnforcer,
     CloudKMSKeyVerifier,
@@ -61,3 +65,9 @@ class GCPAdapterProvider:
 
     def build_metrics_provider(self, config: dict[str, Any]) -> MetricsProvider:
         return CloudMonitoringMetricsProvider(self._cfg(config))
+
+    def build_fact_queue(self, config: dict[str, Any]) -> FactQueue:
+        return PubSubOrderedFactQueue(self._cfg(config))
+
+    def build_rule_set_provider(self, config: dict[str, Any]) -> RuleSetProvider:
+        return GCSRuleSetProvider(self._cfg(config))

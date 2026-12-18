@@ -59,6 +59,17 @@ class MetricNames:
     MCP_TOOL_CALLS_TOTAL = "wattle_ward.mcp.tool_calls_total"
     MCP_TOOL_DURATION_MS = "wattle_ward.mcp.tool_duration_ms"
 
+    # Fact Queue, Symbolic Reconciler & Rule Pack Governance
+    FACTS_ENQUEUED_TOTAL = "wattle_ward.facts.enqueued_total"
+    FACTS_QUEUE_DEPTH = "wattle_ward.facts.queue_depth"
+    RECONCILER_RUNS_TOTAL = "wattle_ward.reconciler.runs_total"
+    RECONCILER_DURATION_MS = "wattle_ward.reconciler.duration_ms"
+    RECONCILER_RULES_FIRED_TOTAL = "wattle_ward.reconciler.rules_fired_total"
+    RULES_DRY_RUN_TOTAL = "wattle_ward.rules.dry_run_total"
+    RULES_SHADOW_DIVERGENCE_TOTAL = "wattle_ward.rules.shadow_divergence_total"
+    RULES_PROMOTIONS_TOTAL = "wattle_ward.rules.promotions_total"
+    RULES_ROLLBACKS_TOTAL = "wattle_ward.rules.rollbacks_total"
+
 
 class MetricSample(BaseModel):
     """Single counter or gauge series value."""

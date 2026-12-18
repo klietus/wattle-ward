@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from wattle_ward_core.domain.enums import DebounceMode, GateAction, ReachabilityVerdict
+from wattle_ward_core.domain.facts import FactEnvelope
 from wattle_ward_core.domain.ingestion import (
     DebouncePolicy,
     FeedEventEnvelope,
@@ -23,11 +24,17 @@ from wattle_ward_core.ports.enrichment import RepoInspector
 from wattle_ward_core.ports.execution import (
     SandboxRunner,
 )
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
+from wattle_ward_core.rules.designer import RuleDesignerService, RuleDryRunEvaluator
+from wattle_ward_core.rules.evaluator import SymbolicRuleEvaluator
+from wattle_ward_core.rules.governance import RulePackGovernanceService
+from wattle_ward_core.rules.reconciler import FactReconciler
 from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.inheritance import PRContextInheritanceService
@@ -162,6 +169,12 @@ class WattleWardContainer:
         self.edge_enforcer: EdgeEnforcer = self.registry.get_adapter_provider(
             self.settings.enforcer_backend
         ).build_edge_enforcer(cfg)
+        self.fact_queue: FactQueue = self.registry.build_fact_queue(
+            self.settings.fact_queue_backend, cfg
+        )
+        self.rule_set_provider: RuleSetProvider = self.registry.build_rule_set_provider(
+            self.settings.rules_backend, cfg
+        )
 
         self.decision_model: CalibratedDecisionModel = (
             decision_model_override
@@ -271,6 +284,31 @@ class WattleWardContainer:
             telemetry=self.telemetry,
         )
 
+        # Symbolic Rules Engine, Designer, Dry-Run Evaluator, FIFO Reconciler & Rule Governance
+        self.rule_evaluator = SymbolicRuleEvaluator()
+        self.rule_designer = RuleDesignerService()
+        self.rule_dry_run_evaluator = RuleDryRunEvaluator(
+            graph_store=self.graph_store,
+            rule_provider=self.rule_set_provider,
+            evaluator=self.rule_evaluator,
+            telemetry=self.telemetry,
+        )
+        self.fact_reconciler = FactReconciler(
+            graph_service=self.graph_service,
+            fact_queue=self.fact_queue,
+            rule_provider=self.rule_set_provider,
+            evaluator=self.rule_evaluator,
+            telemetry=self.telemetry,
+        )
+        self.rule_governance = RulePackGovernanceService(
+            rule_provider=self.rule_set_provider,
+            dry_run_evaluator=self.rule_dry_run_evaluator,
+            key_verifier=self.key_verifier,
+            ledger=self.ledger_store,
+            telemetry=self.telemetry,
+            token_ttl_seconds=self.settings.hitl_token_ttl_seconds,
+        )
+
         # Scoped deterministic watchers
         self.github_watcher = GitHubPRWatcher(self.graph_service, self.inheritance_service)
         self.docs_watcher = DocsAsCodeWatcher(self.graph_service)
@@ -296,16 +334,82 @@ class WattleWardContainer:
             await self.graph_store.initialize()
             await self.ledger_store.initialize()
             await self.gate_state_store.initialize()
+            await self.fact_queue.initialize()
             self._started = True
 
     async def close(self) -> None:
         if self._started:
             self.telemetry.flush()
             self.telemetry.close()
+            await self.fact_queue.close()
             await self.gate_state_store.close()
             await self.ledger_store.close()
             await self.graph_store.close()
             self._started = False
+
+    async def inspect_fact_queue_status(self, *, dlq_limit: int = 20) -> dict[str, Any]:
+        """Return FIFO fact queue depth, recent dead letters, and recent shadow rule diffs."""
+        depth = await self.fact_queue.depth()
+        dlq = await self.fact_queue.list_dead_letters(limit=dlq_limit)
+        shadow_diffs = self.fact_reconciler.recent_shadow_diffs(limit=dlq_limit)
+        return {
+            "depth": depth,
+            "dead_letters": [
+                {
+                    "fact_id": d.fact.fact_id,
+                    "fact_type": d.fact.fact_type.value,
+                    "ordering_key": d.fact.ordering_key,
+                    "reason": d.reason,
+                    "attempts": d.attempts,
+                    "failed_at": d.failed_at.isoformat(),
+                }
+                for d in dlq
+            ],
+            "recent_shadow_diffs": [s.model_dump(mode="json") for s in shadow_diffs],
+        }
+
+    async def enqueue_and_reconcile_fact(
+        self,
+        fact: FactEnvelope,
+        *,
+        auto_drain: bool = True,
+    ) -> dict[str, Any]:
+        """Enqueue a FactEnvelope onto the FIFO queue and optionally drain the reconciler."""
+        stamped = fact if fact.fact_hash else fact.with_computed_hash()
+        receipt = await self.fact_queue.enqueue(stamped)
+        self.telemetry.metrics.increment(
+            MetricNames.FACTS_ENQUEUED_TOTAL,
+            tags={
+                "fact_type": stamped.fact_type.value,
+                "deduplicated": str(receipt.deduplicated).lower(),
+            },
+        )
+        outcomes = []
+        if auto_drain and not receipt.deduplicated:
+            outcomes = await self.fact_reconciler.drain_queue(consumer_id="runtime-inline")
+        return {
+            "receipt": {
+                "fact_id": receipt.fact_id,
+                "sequence_number": receipt.sequence_number,
+                "ordering_key": receipt.ordering_key,
+                "deduplicated": receipt.deduplicated,
+            },
+            "reconciled": [
+                {
+                    "fact_id": o.fact_id,
+                    "subject_node_id": o.subject_node_id,
+                    "rules_fired": [m.model_dump(mode="json") for m in o.rules_fired],
+                    "mutated_node_ids": o.mutated_node_ids,
+                    "workflows_dispatched": [
+                        w.model_dump(mode="json") for w in o.workflows_dispatched
+                    ],
+                    "shadow_diffs": [s.model_dump(mode="json") for s in o.shadow_diffs],
+                    "reasoning_trace_id": o.reasoning_trace_id,
+                    "duration_ms": o.duration_ms,
+                }
+                for o in outcomes
+            ],
+        }
 
     async def list_application_environments(self, application_id: str) -> dict[str, Any]:
         """Return all environments for `application_id` and its active staging repro target."""

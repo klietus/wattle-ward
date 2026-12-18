@@ -192,19 +192,30 @@ async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> 
         ro_tools = {t.name for t in await ro_mcp.list_tools()}
         full_tools = {t.name for t in await full_mcp.list_tools()}
 
-        assert len(ro_tools) == 10
-        assert len(full_tools) == 15
+        assert len(ro_tools) == 15
+        assert len(full_tools) == 26
         assert "check_dependency_reachability" in ro_tools
         assert "get_telemetry_snapshot" in ro_tools
         assert "list_application_environments" in ro_tools
+        assert "describe_rule_dsl" in ro_tools
+        assert "dry_run_evaluate_rule_pack" in ro_tools
+        assert "inspect_fact_queue_status" in ro_tools
         assert "abort_mitigation_rollback" not in ro_tools
         assert "submit_attestation" not in ro_tools
+        assert "promote_rule_pack" not in ro_tools
+        assert "rollback_rule_pack" not in ro_tools
         assert {
             "dispatch_enrichment",
             "dispatch_reproduction",
             "request_enforcement_token",
             "submit_attestation",
             "abort_mitigation_rollback",
+            "propose_rule_pack",
+            "validate_rule_pack_proposal",
+            "deploy_shadow_rule_pack",
+            "request_rule_promotion_challenge",
+            "promote_rule_pack",
+            "rollback_rule_pack",
         }.issubset(full_tools)
 
         # Exercise MCP tool calls through FastMCP

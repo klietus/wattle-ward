@@ -12,11 +12,17 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict
 from wattle_ward_core.domain.errors import (
+    AttestationVerificationError,
     NodeNotFoundError,
     WattleWardError,
     WebhookSignatureError,
 )
+from wattle_ward_core.domain.facts import FactEnvelope
 from wattle_ward_core.domain.ingestion import FeedEventEnvelope
+from wattle_ward_core.domain.rules import (
+    RulePackManifest,
+    RulePromotionAttestationToken,
+)
 from wattle_ward_core.domain.telemetry import MetricNames
 
 from wattle_ward_runtime.api.auth import verify_webhook_signature
@@ -34,6 +40,44 @@ class RegressionGateRequest(BaseModel):
     service_id: str
     candidate_image_digest: str
     retire_stopgaps_on_pass: bool = False
+
+
+class RuleDryRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    candidate_manifest: dict[str, Any]
+    sample_facts: list[dict[str, Any]] | None = None
+    target_node_ids: list[str] | None = None
+    include_active_diff: bool = True
+
+
+class RuleProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    manifest: dict[str, Any]
+    proposed_by: str
+    rationale: str = ""
+
+
+class RuleValidateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sample_facts: list[dict[str, Any]] | None = None
+
+
+class RuleShadowRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    actor: str = "appsec"
+
+
+class RuleRollbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = "operator_emergency_rule_rollback"
+    target_version: int | None = None
+
+
+class ReconcileDrainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    consumer_id: str = "api-drain"
+    max_batches: int = 50
+    batch_size: int = 16
 
 
 def create_app(
@@ -247,5 +291,166 @@ def create_app(
             return receipt.model_dump(mode="json")
         except NodeNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Symbolic Rules Engine, Designer, Dry-Run, Governance & FIFO Facts
+    # ------------------------------------------------------------------
+
+    @app.get("/rules/dsl")
+    async def rules_dsl() -> dict[str, Any]:
+        return active_container.rule_designer.describe_rule_dsl()
+
+    @app.post("/rules/dry-run")
+    async def rules_dry_run(body: RuleDryRunRequest) -> dict[str, Any]:
+        try:
+            manifest = RulePackManifest.model_validate(body.candidate_manifest)
+            sample_facts = (
+                [FactEnvelope.model_validate(f) for f in body.sample_facts]
+                if body.sample_facts
+                else None
+            )
+            report = await active_container.rule_dry_run_evaluator.dry_run_evaluate(
+                candidate_manifest=manifest,
+                sample_facts=sample_facts,
+                target_node_ids=body.target_node_ids,
+                include_active_diff=body.include_active_diff,
+            )
+            return report.model_dump(mode="json")
+        except (ValueError, WattleWardError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/rules/packs")
+    async def list_rule_packs() -> list[dict[str, Any]]:
+        pointers = await active_container.rule_set_provider.list_packs()
+        return [p.model_dump(mode="json") for p in pointers]
+
+    @app.get("/rules/packs/{pack_id}/versions/{version}")
+    async def get_rule_pack_version(pack_id: str, version: int) -> dict[str, Any]:
+        manifest = await active_container.rule_set_provider.get_pack_version(pack_id, version)
+        if manifest is None:
+            raise HTTPException(
+                status_code=404, detail=f"Rule pack '{pack_id}@v{version}' not found"
+            )
+        return manifest.model_dump(mode="json")
+
+    @app.post("/rules/proposals")
+    async def create_rule_proposal(body: RuleProposalRequest) -> dict[str, Any]:
+        try:
+            manifest = RulePackManifest.model_validate(body.manifest)
+            proposal = await active_container.rule_governance.propose_pack(
+                manifest,
+                proposed_by=body.proposed_by,
+                rationale=body.rationale,
+            )
+            return proposal.model_dump(mode="json")
+        except (ValueError, WattleWardError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/rules/proposals/{proposal_id}/validate")
+    async def validate_rule_proposal(
+        proposal_id: str,
+        body: RuleValidateRequest | None = None,
+    ) -> dict[str, Any]:
+        try:
+            sample_facts = (
+                [FactEnvelope.model_validate(f) for f in body.sample_facts]
+                if body and body.sample_facts
+                else None
+            )
+            proposal = await active_container.rule_governance.validate_proposal(
+                proposal_id, sample_facts=sample_facts
+            )
+            return proposal.model_dump(mode="json")
+        except WattleWardError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/rules/proposals/{proposal_id}/shadow")
+    async def shadow_rule_proposal(
+        proposal_id: str,
+        body: RuleShadowRequest | None = None,
+    ) -> dict[str, Any]:
+        try:
+            actor = body.actor if body is not None else "appsec"
+            pointer = await active_container.rule_governance.deploy_shadow_pack(
+                proposal_id, actor=actor
+            )
+            return pointer.model_dump(mode="json")
+        except WattleWardError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/rules/proposals/{proposal_id}/challenge")
+    async def challenge_rule_proposal(proposal_id: str) -> dict[str, Any]:
+        try:
+            challenge = await active_container.rule_governance.request_promotion_challenge(
+                proposal_id
+            )
+            return challenge.model_dump(mode="json")
+        except AttestationVerificationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @app.post("/rules/proposals/{proposal_id}/promote")
+    async def promote_rule_proposal(proposal_id: str, token: dict[str, Any]) -> dict[str, Any]:
+        try:
+            parsed = RulePromotionAttestationToken.model_validate(token)
+            if parsed.subject.proposal_id != proposal_id:
+                raise AttestationVerificationError(
+                    f"Token proposal_id '{parsed.subject.proposal_id}' != path '{proposal_id}'"
+                )
+            pointer = await active_container.rule_governance.promote_rule_pack(parsed)
+            return pointer.model_dump(mode="json")
+        except AttestationVerificationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (ValueError, WattleWardError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # INTENTIONALLY ZERO-AUTH: Operational Asymmetry — <100ms atomic rule rollback bypassing queue.
+    @app.post("/emergency/rules/rollback/{pack_id}")
+    async def emergency_rule_rollback(
+        pack_id: str,
+        body: RuleRollbackRequest | None = None,
+    ) -> dict[str, Any]:
+        reason = body.reason if body is not None else "operator_emergency_rule_rollback"
+        target_version = body.target_version if body is not None else None
+        try:
+            receipt = await active_container.rule_governance.rollback_rule_pack(
+                pack_id,
+                reason=reason,
+                target_version=target_version,
+                trigger_source="manual_http",
+            )
+            return receipt.model_dump(mode="json")
+        except WattleWardError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/facts/queue/stats")
+    async def fact_queue_stats(limit: int = 20) -> dict[str, Any]:
+        return await active_container.inspect_fact_queue_status(dlq_limit=max(0, min(limit, 200)))
+
+    @app.post("/facts/reconcile/drain")
+    async def fact_reconcile_drain(body: ReconcileDrainRequest | None = None) -> dict[str, Any]:
+        req = body or ReconcileDrainRequest()
+        outcomes = await active_container.fact_reconciler.drain_queue(
+            consumer_id=req.consumer_id,
+            max_batches=req.max_batches,
+            batch_size=req.batch_size,
+        )
+        return {
+            "reconciled_count": len(outcomes),
+            "outcomes": [
+                {
+                    "fact_id": o.fact_id,
+                    "subject_node_id": o.subject_node_id,
+                    "rules_fired": [m.model_dump(mode="json") for m in o.rules_fired],
+                    "mutated_node_ids": o.mutated_node_ids,
+                    "workflows_dispatched": [
+                        w.model_dump(mode="json") for w in o.workflows_dispatched
+                    ],
+                    "shadow_diffs": [s.model_dump(mode="json") for s in o.shadow_diffs],
+                    "reasoning_trace_id": o.reasoning_trace_id,
+                    "duration_ms": o.duration_ms,
+                }
+                for o in outcomes
+            ],
+        }
 
     return app

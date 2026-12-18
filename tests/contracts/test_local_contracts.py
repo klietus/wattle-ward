@@ -13,12 +13,14 @@ from wattle_ward_contracts import (
     EdgeEnforcerContractSuite,
     EnrichmentProviderContractSuite,
     EventBusContractSuite,
+    FactQueueContractSuite,
     GateStateStoreContractSuite,
     GraphStoreContractSuite,
     KeyVerifierContractSuite,
     LedgerStoreContractSuite,
     MetricsProviderContractSuite,
     RepoInspectorContractSuite,
+    RuleSetProviderContractSuite,
     SandboxRunnerContractSuite,
     TelemetryProviderContractSuite,
     TrafficReplayEngineContractSuite,
@@ -27,9 +29,11 @@ from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import SandboxRunner, TrafficReplayEngine
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 from wattle_ward_local.code_reachability import (
@@ -46,6 +50,7 @@ from wattle_ward_local.enrichment_providers import (
     DeterministicCVEResearchProvider,
     GraphContextEnrichmentProvider,
 )
+from wattle_ward_local.flat_rule_store import FlatFileRuleSetProvider
 from wattle_ward_local.github_integration import GitHubIntegrationConfig, GitHubRepoInspector
 from wattle_ward_local.llm_agents import (
     LLMAgentConfig,
@@ -58,9 +63,11 @@ from wattle_ward_local.memory_enforcer import InMemoryEdgeEnforcer
 from wattle_ward_local.mock_agents import LocalTrafficReplayEngine
 from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
 from wattle_ward_local.saas_sandbox import SaaSStagingSandboxConfig, SaaSStagingSandboxRunner
+from wattle_ward_local.sqlite_fact_queue import SQLiteFIFOFactQueue
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
+from wattle_ward_local.sqlite_store import SharedSQLiteDatabase
 from wattle_ward_local.subprocess_sandbox import SubprocessSandboxRunner
 from wattle_ward_local.telemetry import (
     InMemoryMetricsProvider,
@@ -347,3 +354,18 @@ class TestGitHubRepoInspectorContract(RepoInspectorContractSuite):
             GitHubIntegrationConfig(api_url="https://api.github.local", repos=("acme/svc",)),
             transport=httpx.MockTransport(_handler),
         )
+
+
+class TestLocalFactQueueContract(FactQueueContractSuite):
+    @pytest.fixture
+    async def fact_queue(self, tmp_path: Path) -> AsyncIterator[FactQueue]:
+        queue = SQLiteFIFOFactQueue(SharedSQLiteDatabase(tmp_path / "facts.db"))
+        await queue.initialize()
+        yield queue
+        await queue.close()
+
+
+class TestLocalFlatRuleSetProviderContract(RuleSetProviderContractSuite):
+    @pytest.fixture
+    def rule_set_provider(self, tmp_path: Path) -> RuleSetProvider:
+        return FlatFileRuleSetProvider(tmp_path / "rules")

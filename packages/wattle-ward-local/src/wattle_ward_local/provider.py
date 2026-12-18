@@ -16,9 +16,11 @@ from wattle_ward_core.ports.execution import (
     SynthesisAgent,
     TrafficReplayEngine,
 )
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 
@@ -36,6 +38,7 @@ from wattle_ward_local.enrichment_providers import (
     DeterministicCVEResearchProvider,
     GraphContextEnrichmentProvider,
 )
+from wattle_ward_local.flat_rule_store import FlatFileRuleSetProvider
 from wattle_ward_local.github_integration import GitHubIntegrationConfig, GitHubRepoInspector
 from wattle_ward_local.llm_agents import (
     LLMAgentConfig,
@@ -56,6 +59,7 @@ from wattle_ward_local.mock_agents import (
 )
 from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
 from wattle_ward_local.saas_sandbox import SaaSStagingSandboxConfig, SaaSStagingSandboxRunner
+from wattle_ward_local.sqlite_fact_queue import SQLiteFIFOFactQueue
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
@@ -102,6 +106,21 @@ class LocalAdapterProvider:
 
     def build_gate_state_store(self, config: dict[str, Any]) -> GateStateStore:
         return SQLiteGateStateStore(self._get_shared_db(config))
+
+    def build_fact_queue(self, config: dict[str, Any]) -> FactQueue:
+        return SQLiteFIFOFactQueue(self._get_shared_db(config))
+
+    def build_rule_set_provider(self, config: dict[str, Any]) -> RuleSetProvider:
+        rules_dir = config.get("rules_dir")
+        if rules_dir:
+            return FlatFileRuleSetProvider(Path(str(rules_dir)))
+        data_dir = str(config.get("data_dir") or self._default_data_dir())
+        target_dir = (
+            Path(tempfile.mkdtemp(prefix="wattle-ward-rules-"))
+            if data_dir == ":memory:"
+            else Path(data_dir) / "rules"
+        )
+        return FlatFileRuleSetProvider(target_dir)
 
     def build_artifact_store(self, config: dict[str, Any]) -> ArtifactStore:
         data_dir = str(config.get("data_dir") or self._default_data_dir())

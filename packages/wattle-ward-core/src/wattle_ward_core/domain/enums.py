@@ -60,6 +60,7 @@ class MutatorPrincipal(StrEnum):
     HITL_ATTESTATION_GATE = "hitl_attestation_gate"
     ROLLBACK_CIRCUIT_BREAKER = "rollback_circuit_breaker"
     BLAST_RADIUS_SCORER = "blast_radius_scorer"
+    SYMBOLIC_RECONCILER = "symbolic_reconciler"
     SYSTEM_ADMIN = "system_admin"
 
 
@@ -78,6 +79,43 @@ class EnvironmentKind(StrEnum):
     PR_PREVIEW = "pr_preview"
     CANARY = "canary"
     PRODUCTION = "production"
+
+
+class FactType(StrEnum):
+    """Typed fact contract families emitted by watchers onto the FIFO FactQueue."""
+
+    ENVIRONMENT_OBSERVED = "environment_observed"
+    APPLICATION_OBSERVED = "application_observed"
+    SERVICE_OBSERVED = "service_observed"
+    ENDPOINT_OBSERVED = "endpoint_observed"
+    DEPLOYMENT_OBSERVED = "deployment_observed"
+    PR_OBSERVED = "pr_observed"
+    DOCS_INVARIANT_OBSERVED = "docs_invariant_observed"
+    TICKET_OBSERVED = "ticket_observed"
+    CONTROL_TELEMETRY_OBSERVED = "control_telemetry_observed"
+    VULNERABILITY_OBSERVED = "vulnerability_observed"
+    DERIVED_FACT = "derived_fact"
+
+
+class RulePackState(StrEnum):
+    """Lifecycle state machine for flat-storage versioned symbolic rule packs."""
+
+    PROPOSED = "proposed"
+    VALIDATED = "validated"
+    SHADOW = "shadow"
+    ACTIVE = "active"
+    DEPRECATED = "deprecated"
+    ROLLED_BACK = "rolled_back"
+
+
+class RuleActionType(StrEnum):
+    """Finite, typed action vocabulary permitted in symbolic rule packs."""
+
+    SET_NODE_FIELDS = "set_node_fields"
+    UPSERT_EDGE = "upsert_edge"
+    ADJUST_PRIORITY_SCORE = "adjust_priority_score"
+    EMIT_DERIVED_FACT = "emit_derived_fact"
+    DISPATCH_WORKFLOW = "dispatch_workflow"
 
 
 class TrustRing(StrEnum):

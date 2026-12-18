@@ -26,9 +26,11 @@ from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus, WorkflowSubscription
 from wattle_ward_core.ports.enrichment import EnrichmentProvider
 from wattle_ward_core.ports.execution import SandboxHandle, SandboxRunner
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
+from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider
 from wattle_ward_gcp.config import GCPAdapterConfig
@@ -60,6 +62,8 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
     keys = provider.build_key_verifier(cfg)
     enforcer = provider.build_edge_enforcer(cfg)
     metrics = provider.build_metrics_provider(cfg)
+    fact_queue = provider.build_fact_queue(cfg)
+    rule_store = provider.build_rule_set_provider(cfg)
 
     assert isinstance(graph, GraphStore)
     assert isinstance(ledger, LedgerStore)
@@ -70,6 +74,8 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
     assert isinstance(keys, KeyVerifier)
     assert isinstance(enforcer, EdgeEnforcer)
     assert isinstance(metrics, MetricsProvider)
+    assert isinstance(fact_queue, FactQueue)
+    assert isinstance(rule_store, RuleSetProvider)
 
     env_node = EnvironmentNode(node_id="env:1", name="prod")
     edge = GraphEdge(edge_id="e1", edge_type=EdgeType.HOSTS, source_id="env:1", target_id="svc:1")
@@ -170,6 +176,8 @@ async def _exercise_cloud_provider_stubs(provider: AWSAdapterProvider | GCPAdapt
         enforcer.enforce("c1", "rule", token),
         enforcer.rollback("c1", "undo"),
         enforcer.get_active_mode("c1"),
+        fact_queue.initialize(),
+        rule_store.list_packs(),
     ]
     for coro in async_calls:
         with pytest.raises(AdapterNotConfiguredError):
