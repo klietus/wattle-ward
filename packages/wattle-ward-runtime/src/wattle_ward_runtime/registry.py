@@ -20,6 +20,7 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.rules import RuleSetProvider
+from wattle_ward_core.ports.scheduler import PollingWatcher, SchedulerLeaseStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import (
     MetricsProvider,
@@ -219,3 +220,24 @@ class ProviderRegistry:
         provider = self.get_adapter_provider(provider_name)
         store: RuleSetProvider = provider.build_rule_set_provider(config)
         return store
+
+    def build_scheduler_lease_store(
+        self, provider_name: str, config: dict[str, Any]
+    ) -> SchedulerLeaseStore:
+        provider = self.get_adapter_provider(provider_name)
+        store: SchedulerLeaseStore = provider.build_scheduler_lease_store(config)
+        return store
+
+    def build_polling_watchers(
+        self,
+        provider_name: str,
+        config: dict[str, Any],
+        *,
+        repo_inspector: RepoInspector | None = None,
+    ) -> list[PollingWatcher]:
+        provider = self.get_adapter_provider(provider_name)
+        builder = getattr(provider, "build_polling_watchers", None)
+        if callable(builder):
+            watchers: list[PollingWatcher] = builder(config, repo_inspector=repo_inspector)
+            return watchers
+        return []

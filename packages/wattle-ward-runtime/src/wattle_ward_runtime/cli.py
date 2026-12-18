@@ -171,13 +171,20 @@ async def run_regression_gate_cli(
         return report.model_dump(mode="json")
 
 
-async def run_worker_loop(interval_s: float = 5.0, max_cycles: int | None = None) -> int:
-    """Standalone reactive worker sweeping outbox events and due debounce buckets."""
+async def run_worker_loop(
+    interval_s: float = 5.0,
+    max_cycles: int | None = None,
+    *,
+    roles: set[str] | None = None,
+    worker_id: str | None = None,
+) -> int:
+    """Scaled-out worker loop executing role-scoped reconciler, poller & maintenance jobs."""
     cycles = 0
-    async with WattleWardContainer() as container:
+    settings = WattleWardSettings(worker_id=worker_id) if worker_id else WattleWardSettings()
+    active_roles = roles or settings.worker_role_set()
+    async with WattleWardContainer(settings) as container:
         while max_cycles is None or cycles < max_cycles:
-            await container.graph_service.replay_unpublished_events()
-            await container.flush_debounced_feeds()
+            await container.worker_coordinator.tick(roles=active_roles)
             cycles += 1
             if max_cycles is not None and cycles >= max_cycles:
                 break
@@ -212,9 +219,17 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_p.add_argument("--mode", choices=["readonly", "full"], default=None)
     mcp_p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
 
-    worker_p = sub.add_parser("worker", help="Run standalone reactive outbox & debounce worker")
+    worker_p = sub.add_parser(
+        "worker", help="Run scaled-out reconciler, zero-touch poller & maintenance worker"
+    )
     worker_p.add_argument("--interval", type=float, default=5.0)
     worker_p.add_argument("--max-cycles", type=int, default=None)
+    worker_p.add_argument(
+        "--roles",
+        default=None,
+        help="Comma-separated worker roles: all | reconciler,pollers,maintenance",
+    )
+    worker_p.add_argument("--worker-id", default=None, help="Stable worker identity for leases")
 
     reg_p = sub.add_parser("regression-gate", help="Run CI/CD Canonical Security Corpus gate")
     reg_p.add_argument("--service", required=True)
@@ -258,7 +273,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "worker":
-        asyncio.run(run_worker_loop(interval_s=args.interval, max_cycles=args.max_cycles))
+        parsed_roles = (
+            {r.strip().lower() for r in str(args.roles).split(",") if r.strip()}
+            if args.roles
+            else None
+        )
+        asyncio.run(
+            run_worker_loop(
+                interval_s=args.interval,
+                max_cycles=args.max_cycles,
+                roles=parsed_roles,
+                worker_id=args.worker_id,
+            )
+        )
         return 0
 
     if args.command == "regression-gate":

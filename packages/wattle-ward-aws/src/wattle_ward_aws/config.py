@@ -25,3 +25,4 @@ class AWSAdapterConfig(BaseModel):
     sqs_fact_queue_url: str = ""
     sqs_fact_dlq_url: str = ""
     s3_rules_prefix: str = "rules"
+    dynamodb_scheduler_leases_table: str = "wattle-ward-scheduler-leases"

@@ -37,6 +37,15 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_FACT_QUEUE_BACKEND` | `local` | `local` (`SQLiteFIFOFactQueue`), `aws` (`SQSFIFOFactQueue`), `gcp` (`PubSubOrderedFactQueue`), or custom |
 | `WATTLE_RULES_BACKEND` | `local` | `local` (`FlatFileRuleSetProvider`), `aws` (`S3RuleSetProvider`), `gcp` (`GCSRuleSetProvider`), or custom |
 | `WATTLE_RULES_DIR` | `<data_dir>/rules` | Flat filesystem directory for versioned rule packs, pointers, and proposals when `WATTLE_RULES_BACKEND=local` |
+| `WATTLE_SCHEDULER_LEASE_BACKEND` | `local` | Distributed fenced-lease backend for scaled workers: `local` (`SQLiteSchedulerLeaseStore`), `aws` (`DynamoDBSchedulerLeaseStore`), `gcp` (`FirestoreSchedulerLeaseStore`) |
+| `WATTLE_WORKER_ROLES` | `all` | Comma-separated worker roles for scaled-out deployments: `all` or subset of `reconciler,pollers,maintenance` |
+| `WATTLE_WORKER_ID` | *(auto UUID)* | Optional stable pod/instance identifier recorded on distributed scheduler leases |
+| `WATTLE_K8S_API_SERVER` | *(unset)* | Read-only Kubernetes API server URL enabling the zero-touch `KubernetesHTTPPollingWatcher` |
+| `WATTLE_K8S_CLUSTER_NAME` | `default` | Logical Kubernetes cluster name stamped onto discovered `EnvironmentNode`s |
+| `WATTLE_K8S_BEARER_TOKEN` | *(unset)* | Read-only Kubernetes ServiceAccount token (never logged or committed) |
+| `WATTLE_K8S_NAMESPACES` | *(all non-system)* | Optional comma-separated Kubernetes namespace allowlist |
+| `WATTLE_K8S_POLL_INTERVAL_S` | `60.0` | Polling cadence (seconds) for the leased singleton K8s topology watcher |
+| `WATTLE_REPO_POLL_INTERVAL_S` | `300.0` | Polling cadence (seconds) for the leased singleton out-of-band `CODEOWNERS`/OpenAPI/advisory repo poller |
 
 ---
 

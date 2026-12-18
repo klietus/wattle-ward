@@ -17,6 +17,7 @@ from wattle_ward_core.ports.graph import GraphStore, TraversalResult
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.rules import RuleSetProvider
+from wattle_ward_core.ports.scheduler import PollingWatcher, SchedulerLease, SchedulerLeaseStore
 from wattle_ward_core.ports.security import (
     AuthorizedKey,
     EdgeEnforcer,
@@ -52,12 +53,15 @@ __all__ = [
     "MetricsProvider",
     "NoopMetricsProvider",
     "NoopTelemetryProvider",
+    "PollingWatcher",
     "RemediationAgent",
     "RepoInspector",
     "RuleSetProvider",
     "SandboxExecutionResult",
     "SandboxHandle",
     "SandboxRunner",
+    "SchedulerLease",
+    "SchedulerLeaseStore",
     "SpanScope",
     "SynthesisAgent",
     "TelemetryProvider",

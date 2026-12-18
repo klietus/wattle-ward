@@ -80,6 +80,18 @@ class ReconcileDrainRequest(BaseModel):
     batch_size: int = 16
 
 
+class SchedulerTickRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    roles: list[str] | None = None
+    force: bool = False
+
+
+class SchedulerJobRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    force: bool = True
+    release_on_complete: bool = False
+
+
 def create_app(
     *,
     settings: WattleWardSettings | None = None,
@@ -452,5 +464,108 @@ def create_app(
                 for o in outcomes
             ],
         }
+
+    # ------------------------------------------------------------------
+    # Zero-Touch Org Webhooks & Cloud Scheduler Triggers
+    # ------------------------------------------------------------------
+
+    @app.post("/webhooks/github-org")
+    async def webhook_github_org(request: Request) -> dict[str, Any]:
+        raw_body = await request.body()
+        sig = request.headers.get("X-Hub-Signature-256") or request.headers.get(
+            "X-Wattle-Signature-256"
+        )
+        try:
+            verify_webhook_signature(
+                env=active_container.settings.env,
+                secret=active_container.settings.webhook_secret,
+                raw_body=raw_body,
+                signature_header=sig,
+            )
+        except WebhookSignatureError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Webhook body must be a JSON object")
+
+        event_type = request.headers.get("X-GitHub-Event", "pull_request")
+        delivery_id = request.headers.get("X-GitHub-Delivery") or str(uuid6.uuid7())
+        receipts = await active_container.github_org_watcher.ingest_webhook(
+            event_type=event_type,
+            delivery_id=delivery_id,
+            payload=payload,
+        )
+        return {
+            "event_type": event_type,
+            "enqueued": [
+                {
+                    "fact_id": r.fact_id,
+                    "sequence_number": r.sequence_number,
+                    "ordering_key": r.ordering_key,
+                    "deduplicated": r.deduplicated,
+                }
+                for r in receipts
+            ],
+        }
+
+    # Alertmanager / edge gateway telemetry feeds CircuitBreakerMonitor directly (<100ms rollback!)
+    @app.post("/webhooks/alertmanager")
+    async def webhook_alertmanager(request: Request) -> dict[str, Any]:
+        raw_body = await request.body()
+        sig = request.headers.get("X-Wattle-Signature-256")
+        try:
+            verify_webhook_signature(
+                env=active_container.settings.env,
+                secret=active_container.settings.webhook_secret,
+                raw_body=raw_body,
+                signature_header=sig,
+            )
+        except WebhookSignatureError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Alertmanager body must be a JSON object")
+
+        delivery_id = request.headers.get("X-Wattle-Delivery-Id") or str(uuid6.uuid7())
+        outcome = await active_container.edge_telemetry_watcher.ingest_alertmanager(
+            delivery_id=delivery_id,
+            payload=payload,
+        )
+        return {
+            "enqueued_count": len(outcome.enqueued_receipts),
+            "rollbacks_triggered": [r.model_dump(mode="json") for r in outcome.rollback_receipts],
+        }
+
+    @app.get("/scheduler/status")
+    async def scheduler_status() -> dict[str, Any]:
+        return await active_container.worker_coordinator.get_status()
+
+    @app.post("/scheduler/tick")
+    async def scheduler_tick(body: SchedulerTickRequest | None = None) -> dict[str, Any]:
+        req = body or SchedulerTickRequest()
+        roles = set(req.roles) if req.roles else None
+        results = await active_container.worker_coordinator.tick(roles=roles, force=req.force)
+        return {
+            "worker_id": active_container.worker_coordinator.worker_id,
+            "results": [r.to_dict() for r in results],
+        }
+
+    @app.post("/scheduler/jobs/{job_id}/run")
+    async def scheduler_run_job(
+        job_id: str,
+        body: SchedulerJobRunRequest | None = None,
+    ) -> dict[str, Any]:
+        req = body or SchedulerJobRunRequest()
+        try:
+            res = await active_container.worker_coordinator.run_job_once(
+                job_id,
+                force=req.force,
+                release_on_complete=req.release_on_complete,
+            )
+            return res.to_dict()
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return app

@@ -16,6 +16,7 @@ from wattle_ward_contracts.ledger_contract import LedgerStoreContractSuite
 from wattle_ward_contracts.replay_contract import TrafficReplayEngineContractSuite
 from wattle_ward_contracts.rules_contract import RuleSetProviderContractSuite
 from wattle_ward_contracts.sandbox_contract import SandboxRunnerContractSuite
+from wattle_ward_contracts.scheduler_contract import SchedulerLeaseStoreContractSuite
 from wattle_ward_contracts.security_contract import (
     EdgeEnforcerContractSuite,
     KeyVerifierContractSuite,
@@ -40,6 +41,7 @@ __all__ = [
     "RepoInspectorContractSuite",
     "RuleSetProviderContractSuite",
     "SandboxRunnerContractSuite",
+    "SchedulerLeaseStoreContractSuite",
     "TelemetryProviderContractSuite",
     "TrafficReplayEngineContractSuite",
 ]

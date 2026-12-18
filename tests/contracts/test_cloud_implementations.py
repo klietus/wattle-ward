@@ -15,6 +15,7 @@ import pytest
 from wattle_ward_aws.cloudwatch_metrics import CloudWatchMetricsProvider
 from wattle_ward_aws.config import AWSAdapterConfig
 from wattle_ward_aws.dynamodb_ledger import DynamoDBGateStateStore, DynamoDBLedgerStore
+from wattle_ward_aws.dynamodb_scheduler_lease import DynamoDBSchedulerLeaseStore
 from wattle_ward_aws.neptune_graph import NeptuneGraphStore
 from wattle_ward_aws.runtime_stubs import (
     AWSKMSKeyVerifier,
@@ -37,6 +38,7 @@ from wattle_ward_contracts import (
     MetricsProviderContractSuite,
     RuleSetProviderContractSuite,
     SandboxRunnerContractSuite,
+    SchedulerLeaseStoreContractSuite,
 )
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
@@ -46,11 +48,13 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.rules import RuleSetProvider
+from wattle_ward_core.ports.scheduler import SchedulerLeaseStore
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider
 from wattle_ward_gcp.cloud_monitoring_metrics import CloudMonitoringMetricsProvider
 from wattle_ward_gcp.config import GCPAdapterConfig
 from wattle_ward_gcp.firestore_ledger import FirestoreGateStateStore, FirestoreLedgerStore
+from wattle_ward_gcp.firestore_scheduler_lease import FirestoreSchedulerLeaseStore
 from wattle_ward_gcp.gcs_cas import GCSWormArtifactStore
 from wattle_ward_gcp.gcs_rule_store import GCSRuleSetProvider
 from wattle_ward_gcp.pubsub_fact_queue import PubSubOrderedFactQueue
@@ -284,6 +288,44 @@ class FakeDynamoDBTable:
         return {}
 
     def scan(self) -> dict[str, Any]:
+        return {"Items": [dict(v) for v in self.items.values()]}
+
+
+class FakeDynamoDBLeaseClient:
+    """Faithful boto3 DynamoDB client double supporting conditional lease writes."""
+
+    def __init__(self) -> None:
+        self.items: dict[str, dict[str, Any]] = {}
+
+    def get_item(self, *, TableName: str, Key: dict[str, Any]) -> dict[str, Any]:
+        del TableName
+        job_id = str(Key["job_id"]["S"])
+        item = self.items.get(job_id)
+        return {"Item": dict(item)} if item is not None else {}
+
+    def put_item(
+        self,
+        *,
+        TableName: str,
+        Item: dict[str, Any],
+        ConditionExpression: str | None = None,
+        ExpressionAttributeValues: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        del TableName
+        job_id = str(Item["job_id"]["S"])
+        existing = self.items.get(job_id)
+        vals = ExpressionAttributeValues or {}
+        if ConditionExpression == "attribute_not_exists(job_id)" and existing is not None:
+            raise _FakeAWSError("ConditionalCheckFailedException")
+        if ConditionExpression == "fence_token = :expected_fence" and (
+            existing is None or existing["fence_token"]["N"] != vals[":expected_fence"]["N"]
+        ):
+            raise _FakeAWSError("ConditionalCheckFailedException")
+        self.items[job_id] = dict(Item)
+        return {}
+
+    def scan(self, *, TableName: str) -> dict[str, Any]:
+        del TableName
         return {"Items": [dict(v) for v in self.items.values()]}
 
 
@@ -957,3 +999,21 @@ class TestGCPGCSRuleSetProviderContract(RuleSetProviderContractSuite):
     @pytest.fixture
     def rule_set_provider(self) -> RuleSetProvider:
         return GCSRuleSetProvider(GCPAdapterConfig(), bucket=FakeGCSBucket())
+
+
+class TestAWSDynamoDBSchedulerLeaseContract(SchedulerLeaseStoreContractSuite):
+    @pytest.fixture
+    async def lease_store(self) -> AsyncIterator[SchedulerLeaseStore]:
+        store = DynamoDBSchedulerLeaseStore(AWSAdapterConfig(), client=FakeDynamoDBLeaseClient())
+        await store.initialize()
+        yield store
+        await store.close()
+
+
+class TestGCPFirestoreSchedulerLeaseContract(SchedulerLeaseStoreContractSuite):
+    @pytest.fixture
+    async def lease_store(self) -> AsyncIterator[SchedulerLeaseStore]:
+        store = FirestoreSchedulerLeaseStore(GCPAdapterConfig(), client=FakeFirestoreClient())
+        await store.initialize()
+        yield store
+        await store.close()

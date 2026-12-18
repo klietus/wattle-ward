@@ -25,16 +25,34 @@ services:
       timeout: 5s
       retries: 3
 
-  # Distributed mode (--profile distributed): scale independently when using
-  # a distributed EventBus backend (AWS EventBridge/MSK or GCP Pub/Sub).
-  worker:
+  # Distributed mode (--profile distributed): scale stateless reconcilers horizontally
+  # across FactQueue partitions while leased pollers & maintenance jobs fail over automatically.
+  worker-reconciler:
     image: wattle-ward:local
     profiles: ["distributed"]
-    command: ["worker", "--interval", "5.0"]
+    command: ["worker", "--roles", "reconciler", "--interval", "2.0"]
     environment:
       WATTLE_ENV: ${WATTLE_ENV:-prod}
       WATTLE_DATA_DIR: /data
       WATTLE_BUS_BACKEND: ${WATTLE_BUS_BACKEND:-local}
+      WATTLE_FACT_QUEUE_BACKEND: ${WATTLE_FACT_QUEUE_BACKEND:-local}
+      WATTLE_RULES_BACKEND: ${WATTLE_RULES_BACKEND:-local}
+      WATTLE_SCHEDULER_LEASE_BACKEND: ${WATTLE_SCHEDULER_LEASE_BACKEND:-local}
+    volumes:
+      - wattle_data:/data
+
+  worker-pollers:
+    image: wattle-ward:local
+    profiles: ["distributed"]
+    command: ["worker", "--roles", "pollers,maintenance", "--interval", "10.0"]
+    environment:
+      WATTLE_ENV: ${WATTLE_ENV:-prod}
+      WATTLE_DATA_DIR: /data
+      WATTLE_BUS_BACKEND: ${WATTLE_BUS_BACKEND:-local}
+      WATTLE_FACT_QUEUE_BACKEND: ${WATTLE_FACT_QUEUE_BACKEND:-local}
+      WATTLE_SCHEDULER_LEASE_BACKEND: ${WATTLE_SCHEDULER_LEASE_BACKEND:-local}
+      WATTLE_K8S_API_SERVER: ${WATTLE_K8S_API_SERVER:-}
+      WATTLE_K8S_BEARER_TOKEN: ${WATTLE_K8S_BEARER_TOKEN:-}
     volumes:
       - wattle_data:/data
 

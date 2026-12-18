@@ -22,6 +22,7 @@ from wattle_ward_contracts import (
     RepoInspectorContractSuite,
     RuleSetProviderContractSuite,
     SandboxRunnerContractSuite,
+    SchedulerLeaseStoreContractSuite,
     TelemetryProviderContractSuite,
     TrafficReplayEngineContractSuite,
 )
@@ -34,6 +35,7 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.rules import RuleSetProvider
+from wattle_ward_core.ports.scheduler import SchedulerLeaseStore
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 from wattle_ward_local.code_reachability import (
@@ -67,6 +69,7 @@ from wattle_ward_local.sqlite_fact_queue import SQLiteFIFOFactQueue
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
+from wattle_ward_local.sqlite_scheduler_lease import SQLiteSchedulerLeaseStore
 from wattle_ward_local.sqlite_store import SharedSQLiteDatabase
 from wattle_ward_local.subprocess_sandbox import SubprocessSandboxRunner
 from wattle_ward_local.telemetry import (
@@ -369,3 +372,12 @@ class TestLocalFlatRuleSetProviderContract(RuleSetProviderContractSuite):
     @pytest.fixture
     def rule_set_provider(self, tmp_path: Path) -> RuleSetProvider:
         return FlatFileRuleSetProvider(tmp_path / "rules")
+
+
+class TestLocalSchedulerLeaseStoreContract(SchedulerLeaseStoreContractSuite):
+    @pytest.fixture
+    async def lease_store(self, tmp_path: Path) -> AsyncIterator[SchedulerLeaseStore]:
+        store = SQLiteSchedulerLeaseStore(SharedSQLiteDatabase(tmp_path / "leases.db"))
+        await store.initialize()
+        yield store
+        await store.close()

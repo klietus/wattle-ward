@@ -1,6 +1,6 @@
 # Providers & Adapters Guide
 
-Wattle Ward isolates every infrastructure, execution, observability, model, rules, and research dependency behind **19 focused Python `Protocol` interfaces** (`packages/wattle-ward-core/src/wattle_ward_core/ports/`).
+Wattle Ward isolates every infrastructure, execution, observability, model, scheduling, rules, and research dependency behind **21 focused Python `Protocol` interfaces** (`packages/wattle-ward-core/src/wattle_ward_core/ports/`).
 
 ---
 
@@ -13,6 +13,8 @@ Wattle Ward isolates every infrastructure, execution, observability, model, rule
 | **Storage** | `ArtifactStore` | `LocalCASArtifactStore` (WORM SHA-256) | `S3ObjectLockArtifactStore` | `GCSWormArtifactStore` |
 | **Rules & Facts** | `FactQueue` | `SQLiteFIFOFactQueue` (causal per-key FIFO + DLQ) | `SQSFIFOFactQueue` (`MessageGroupId`) | `PubSubOrderedFactQueue` (`ordering_key`) |
 | **Rules & Facts** | `RuleSetProvider` | `FlatFileRuleSetProvider` (atomic flat JSON + SHA-256) | `S3RuleSetProvider` (flat S3 keys + ETag lock) | `GCSRuleSetProvider` (flat GCS blobs + ETag lock) |
+| **Scheduling** | `SchedulerLeaseStore` | `SQLiteSchedulerLeaseStore` (atomic fenced leases) | `DynamoDBSchedulerLeaseStore` (conditional writes) | `FirestoreSchedulerLeaseStore` (Firestore leases) |
+| **Zero-Touch Watchers** | `PollingWatcher` | `KubernetesHTTPPollingWatcher`, `OutOfBandRepoWatcher` | Pluggable (`DistributedWorkerCoordinator`) | Pluggable (`DistributedWorkerCoordinator`) |
 | **Ingestion** | `GateStateStore` | `SQLiteGateStateStore` (debounce + TTL) | `DynamoDBGateStateStore` | `FirestoreGateStateStore` |
 | **Ingestion** | `CalibratedDecisionModel` | `DeterministicRuleDecisionModel` & `JevHTTPDecisionModel` | Pluggable (`local` \| `jev` \| custom) | Pluggable (`local` \| `jev` \| custom) |
 | **Enrichment** | `EnrichmentProvider` | `OSVLiveEnrichmentProvider` (live `api.osv.dev`), `CodeReachabilityEnrichmentProvider` (AST/manifest), `LLMCVEResearchProvider` (`llm_cve_research`), `DeterministicCVEResearchProvider`, `GraphContextEnrichmentProvider` | Pluggable (`wattle_ward.enrichment_providers`) | Pluggable (`wattle_ward.enrichment_providers`) |

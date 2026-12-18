@@ -25,3 +25,4 @@ class GCPAdapterConfig(BaseModel):
     pubsub_fact_subscription: str = "wattle-ward-facts-reconciler"
     pubsub_fact_dlq_topic: str = ""
     gcs_rules_prefix: str = "rules"
+    firestore_leases_collection: str = "scheduler_leases"

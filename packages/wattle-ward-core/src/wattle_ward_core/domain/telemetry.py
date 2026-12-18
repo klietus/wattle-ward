@@ -70,6 +70,13 @@ class MetricNames:
     RULES_PROMOTIONS_TOTAL = "wattle_ward.rules.promotions_total"
     RULES_ROLLBACKS_TOTAL = "wattle_ward.rules.rollbacks_total"
 
+    # Distributed Scheduler & Zero-Touch Watchers
+    SCHEDULER_RUNS_TOTAL = "wattle_ward.scheduler.runs_total"
+    SCHEDULER_LEASE_ACQUIRED_TOTAL = "wattle_ward.scheduler.lease_acquired_total"
+    SCHEDULER_LEASE_SKIPPED_TOTAL = "wattle_ward.scheduler.lease_skipped_total"
+    SCHEDULER_JOB_DURATION_MS = "wattle_ward.scheduler.job_duration_ms"
+    WATCHER_FACTS_EMITTED_TOTAL = "wattle_ward.watcher.facts_emitted_total"
+
 
 class MetricSample(BaseModel):
     """Single counter or gauge series value."""

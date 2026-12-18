@@ -38,6 +38,19 @@ class WattleWardSettings(BaseSettings):
     fact_queue_backend: str = "local"
     rules_backend: str = "local"
     rules_dir: str | None = None
+    scheduler_lease_backend: str = "local"
+
+    # Scaled-out worker & zero-touch out-of-band poller configuration
+    worker_id: str | None = None
+    worker_roles: str = "all"
+    reconciler_poll_interval_s: float = Field(default=2.0, ge=0.01, le=3600.0)
+    maintenance_poll_interval_s: float = Field(default=15.0, ge=0.01, le=3600.0)
+    k8s_api_server: str | None = None
+    k8s_cluster_name: str = "default"
+    k8s_bearer_token: str | None = None
+    k8s_namespaces: str = ""
+    k8s_poll_interval_s: float = Field(default=60.0, ge=1.0, le=86400.0)
+    repo_poll_interval_s: float = Field(default=300.0, ge=1.0, le=86400.0)
 
     # Calibrated Decision Model (local | jev via TypeSafe AI System One API)
     decision_model_provider: str = "local"
@@ -145,7 +158,19 @@ class WattleWardSettings(BaseSettings):
             "statsd_host": self.statsd_host,
             "statsd_port": self.statsd_port,
             "statsd_prefix": self.statsd_prefix,
+            "k8s_api_server": self.k8s_api_server,
+            "k8s_cluster_name": self.k8s_cluster_name,
+            "k8s_bearer_token": self.k8s_bearer_token,
+            "k8s_namespaces": self.k8s_namespace_list(),
+            "k8s_poll_interval_s": self.k8s_poll_interval_s,
+            "repo_poll_interval_s": self.repo_poll_interval_s,
         }
+
+    def k8s_namespace_list(self) -> list[str]:
+        return [ns.strip() for ns in self.k8s_namespaces.split(",") if ns.strip()]
+
+    def worker_role_set(self) -> set[str]:
+        return {r.strip().lower() for r in self.worker_roles.split(",") if r.strip()} or {"all"}
 
     def repo_root_paths(self) -> list[str]:
         return [p.strip() for p in self.repo_roots.split(",") if p.strip()]

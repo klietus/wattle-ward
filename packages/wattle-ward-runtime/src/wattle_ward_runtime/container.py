@@ -29,12 +29,17 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.rules import RuleSetProvider
+from wattle_ward_core.ports.scheduler import PollingWatcher, SchedulerLeaseStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 from wattle_ward_core.rules.designer import RuleDesignerService, RuleDryRunEvaluator
 from wattle_ward_core.rules.evaluator import SymbolicRuleEvaluator
 from wattle_ward_core.rules.governance import RulePackGovernanceService
 from wattle_ward_core.rules.reconciler import FactReconciler
+from wattle_ward_core.scheduler.coordinator import (
+    DistributedWorkerCoordinator,
+    ScheduledJobSpec,
+)
 from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.inheritance import PRContextInheritanceService
@@ -43,6 +48,8 @@ from wattle_ward_core.services.lineage import LineageService
 from wattle_ward_core.services.scoring import BlastRadiusScorer
 from wattle_ward_core.watchers.deployment_infra import DeploymentInfraWatcher
 from wattle_ward_core.watchers.docs_as_code import DocsAsCodeWatcher
+from wattle_ward_core.watchers.edge_telemetry import EdgeTelemetryAlertWatcher
+from wattle_ward_core.watchers.github_org import GitHubOrgWebhookWatcher
 from wattle_ward_core.watchers.github_pr import GitHubPRWatcher
 from wattle_ward_core.watchers.jira_project import JiraProjectWatcher
 from wattle_ward_core.watchers.policy_control import PolicyControlWatcher
@@ -174,6 +181,9 @@ class WattleWardContainer:
         )
         self.rule_set_provider: RuleSetProvider = self.registry.build_rule_set_provider(
             self.settings.rules_backend, cfg
+        )
+        self.scheduler_lease_store: SchedulerLeaseStore = self.registry.build_scheduler_lease_store(
+            self.settings.scheduler_lease_backend, cfg
         )
 
         self.decision_model: CalibratedDecisionModel = (
@@ -316,6 +326,31 @@ class WattleWardContainer:
         self.deployment_watcher = DeploymentInfraWatcher(self.graph_service)
         self.policy_watcher = PolicyControlWatcher(self.graph_service)
 
+        # Zero-touch out-of-band watchers (no repo/CI changes required)
+        self.github_org_watcher = GitHubOrgWebhookWatcher(
+            fact_queue=self.fact_queue,
+            telemetry=self.telemetry,
+        )
+        self.edge_telemetry_watcher = EdgeTelemetryAlertWatcher(
+            fact_queue=self.fact_queue,
+            circuit_breaker=self.circuit_breaker,
+            telemetry=self.telemetry,
+        )
+        self.polling_watchers: list[PollingWatcher] = self.registry.build_polling_watchers(
+            self.settings.sandbox_backend,
+            cfg,
+            repo_inspector=self.repo_inspector,
+        )
+
+        # Scaled-out distributed scheduler & role-based worker coordinator
+        self.worker_coordinator = DistributedWorkerCoordinator(
+            lease_store=self.scheduler_lease_store,
+            fact_queue=self.fact_queue,
+            worker_id=self.settings.worker_id,
+            telemetry=self.telemetry,
+        )
+        self._register_default_scheduled_jobs()
+
         if self.settings.enable_reactive_workflows:
             register_default_subscriptions(
                 bus=self.event_bus,
@@ -329,18 +364,72 @@ class WattleWardContainer:
 
         self._started = False
 
+    def _register_default_scheduled_jobs(self) -> None:
+        async def _drain_facts() -> int:
+            outcomes = await self.fact_reconciler.drain_queue(
+                consumer_id=self.worker_coordinator.worker_id
+            )
+            return len(outcomes)
+
+        async def _flush_debounces() -> int:
+            flushed = await self.flush_debounced_feeds()
+            return len(flushed)
+
+        async def _replay_outbox() -> int:
+            return await self.graph_service.replay_unpublished_events()
+
+        # Horizontal job (singleton=False): every reconciler worker consumes partitions in parallel
+        self.worker_coordinator.register_job(
+            ScheduledJobSpec(
+                job_id="fact_reconciler_drain",
+                role="reconciler",
+                interval_seconds=self.settings.reconciler_poll_interval_s,
+                lease_ttl_seconds=30.0,
+                singleton=False,
+                description="Horizontally scalable FIFO FactQueue reconciler drain",
+            ),
+            _drain_facts,
+        )
+        # Singleton maintenance jobs (fenced leader lease across N workers)
+        self.worker_coordinator.register_job(
+            ScheduledJobSpec(
+                job_id="debounce_flusher",
+                role="maintenance",
+                interval_seconds=self.settings.maintenance_poll_interval_s,
+                lease_ttl_seconds=max(self.settings.maintenance_poll_interval_s * 2.0, 30.0),
+                singleton=True,
+                description="Flush settled feed gate debounce buckets",
+            ),
+            _flush_debounces,
+        )
+        self.worker_coordinator.register_job(
+            ScheduledJobSpec(
+                job_id="outbox_replay",
+                role="maintenance",
+                interval_seconds=self.settings.maintenance_poll_interval_s,
+                lease_ttl_seconds=max(self.settings.maintenance_poll_interval_s * 2.0, 30.0),
+                singleton=True,
+                description="Replay unpublished transactional outbox events",
+            ),
+            _replay_outbox,
+        )
+        for watcher in self.polling_watchers:
+            self.worker_coordinator.register_polling_watcher(watcher)
+
     async def start(self) -> None:
         if not self._started:
             await self.graph_store.initialize()
             await self.ledger_store.initialize()
             await self.gate_state_store.initialize()
             await self.fact_queue.initialize()
+            await self.scheduler_lease_store.initialize()
             self._started = True
 
     async def close(self) -> None:
         if self._started:
             self.telemetry.flush()
             self.telemetry.close()
+            await self.scheduler_lease_store.close()
             await self.fact_queue.close()
             await self.gate_state_store.close()
             await self.ledger_store.close()

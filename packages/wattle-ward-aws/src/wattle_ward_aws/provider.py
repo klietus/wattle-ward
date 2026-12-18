@@ -12,12 +12,14 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.rules import RuleSetProvider
+from wattle_ward_core.ports.scheduler import SchedulerLeaseStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider
 
 from wattle_ward_aws.cloudwatch_metrics import CloudWatchMetricsProvider
 from wattle_ward_aws.config import AWSAdapterConfig
 from wattle_ward_aws.dynamodb_ledger import DynamoDBGateStateStore, DynamoDBLedgerStore
+from wattle_ward_aws.dynamodb_scheduler_lease import DynamoDBSchedulerLeaseStore
 from wattle_ward_aws.neptune_graph import NeptuneGraphStore
 from wattle_ward_aws.runtime_stubs import (
     AWSKMSKeyVerifier,
@@ -71,3 +73,6 @@ class AWSAdapterProvider:
 
     def build_rule_set_provider(self, config: dict[str, Any]) -> RuleSetProvider:
         return S3RuleSetProvider(self._cfg(config))
+
+    def build_scheduler_lease_store(self, config: dict[str, Any]) -> SchedulerLeaseStore:
+        return DynamoDBSchedulerLeaseStore(self._cfg(config))

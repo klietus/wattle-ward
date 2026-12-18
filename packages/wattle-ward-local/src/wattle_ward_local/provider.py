@@ -21,8 +21,10 @@ from wattle_ward_core.ports.graph import GraphStore
 from wattle_ward_core.ports.ingestion import CalibratedDecisionModel, GateStateStore
 from wattle_ward_core.ports.ledger import LedgerStore
 from wattle_ward_core.ports.rules import RuleSetProvider
+from wattle_ward_core.ports.scheduler import PollingWatcher, SchedulerLeaseStore
 from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
+from wattle_ward_core.watchers.repo_poller import OutOfBandRepoWatcher
 
 from wattle_ward_local.code_reachability import (
     CodeReachabilityEnrichmentProvider,
@@ -40,6 +42,7 @@ from wattle_ward_local.enrichment_providers import (
 )
 from wattle_ward_local.flat_rule_store import FlatFileRuleSetProvider
 from wattle_ward_local.github_integration import GitHubIntegrationConfig, GitHubRepoInspector
+from wattle_ward_local.k8s_watcher import KubernetesHTTPPollingWatcher, KubernetesWatcherConfig
 from wattle_ward_local.llm_agents import (
     LLMAgentConfig,
     LLMCVEResearchProvider,
@@ -63,6 +66,7 @@ from wattle_ward_local.sqlite_fact_queue import SQLiteFIFOFactQueue
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
 from wattle_ward_local.sqlite_ledger import SQLiteLedgerStore
+from wattle_ward_local.sqlite_scheduler_lease import SQLiteSchedulerLeaseStore
 from wattle_ward_local.sqlite_store import SharedSQLiteDatabase
 from wattle_ward_local.subprocess_sandbox import SubprocessSandboxRunner
 from wattle_ward_local.telemetry import (
@@ -121,6 +125,59 @@ class LocalAdapterProvider:
             else Path(data_dir) / "rules"
         )
         return FlatFileRuleSetProvider(target_dir)
+
+    def build_scheduler_lease_store(self, config: dict[str, Any]) -> SchedulerLeaseStore:
+        return SQLiteSchedulerLeaseStore(self._get_shared_db(config))
+
+    def build_polling_watchers(
+        self,
+        config: dict[str, Any],
+        *,
+        repo_inspector: RepoInspector | None = None,
+    ) -> list[PollingWatcher]:
+        watchers: list[PollingWatcher] = []
+        k8s_api = config.get("k8s_api_server")
+        if k8s_api:
+            raw_ns = config.get("k8s_namespaces") or ()
+            namespaces = (
+                tuple(n.strip() for n in raw_ns.split(",") if n.strip())
+                if isinstance(raw_ns, str)
+                else tuple(str(n).strip() for n in raw_ns if str(n).strip())
+            )
+            watchers.append(
+                KubernetesHTTPPollingWatcher(
+                    KubernetesWatcherConfig(
+                        api_server_url=str(k8s_api),
+                        cluster_name=str(config.get("k8s_cluster_name", "default")),
+                        bearer_token=config.get("k8s_bearer_token"),
+                        namespaces=namespaces,
+                        poll_interval_seconds=float(config.get("k8s_poll_interval_s", 60.0)),
+                    )
+                )
+            )
+
+        inspector = repo_inspector or self.build_repo_inspector(config)
+        raw_roots = config.get("repo_roots") or []
+        if raw_roots or config.get("github_repos") or config.get("github_org"):
+            root_map = {Path(str(p)).name: Path(str(p)) for p in raw_roots if str(p).strip()}
+
+            async def _read_local_file(repo_id: str, rel_path: str) -> str | None:
+                base = root_map.get(repo_id) or root_map.get(repo_id.split("/")[-1])
+                if base is None:
+                    return None
+                target = base / rel_path
+                if target.is_file():
+                    return target.read_text(encoding="utf-8", errors="ignore")
+                return None
+
+            watchers.append(
+                OutOfBandRepoWatcher(
+                    repo_inspector=inspector,
+                    file_reader=_read_local_file if root_map else None,
+                    poll_interval_seconds=float(config.get("repo_poll_interval_s", 300.0)),
+                )
+            )
+        return watchers
 
     def build_artifact_store(self, config: dict[str, Any]) -> ArtifactStore:
         data_dir = str(config.get("data_dir") or self._default_data_dir())
