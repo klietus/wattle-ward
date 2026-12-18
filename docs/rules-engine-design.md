@@ -1,16 +1,16 @@
-# Symbolic Rules Engine, Fact Contracts & FIFO Reconciliation — Design Document
+# Symbolic Rules Engine, Fact Contracts & FIFO Reconciliation — Architecture & Implementation
 
-> **Status**: Proposed Architecture Design  
-> **Target Packages**: `wattle-ward-core`, `wattle-ward-contracts`, `wattle-ward-local`, `wattle-ward-aws`, `wattle-ward-gcp`, `wattle-ward-runtime`  
+> **Status**: Implemented & Verified (Local, AWS Option A & GCP Option B contract-tested; 110 tests passing at 90.12% coverage)  
+> **Implemented Packages**: `wattle-ward-core`, `wattle-ward-contracts`, `wattle-ward-local`, `wattle-ward-aws`, `wattle-ward-gcp`, `wattle-ward-runtime`  
 > **Alignment**: Strictly preserves all 4 `AGENTS.md` invariants (Neuro-Symbolic Separation, Operational Asymmetry, Symbolic Graph as Single Source of Truth, Pure-Python Core).
 
 ---
 
 ## 1. Motivation & Design Goals
 
-Today, Wattle Ward's watchers (`DeploymentInfraWatcher`, `GitHubPRWatcher`, `DocsAsCodeWatcher`, `JiraProjectWatcher`, `PolicyControlWatcher`) mutate graph nodes directly via imperative Python logic, and reactive consequences are hard-coded inside `workflows/subscriptions.py` and `services/scoring.py`.
+Wattle Ward's original watchers (`DeploymentInfraWatcher`, `GitHubPRWatcher`, `DocsAsCodeWatcher`, `JiraProjectWatcher`, `PolicyControlWatcher`) mutated graph nodes directly via imperative Python logic, with reactive consequences encoded in `workflows/subscriptions.py` and `services/scoring.py`.
 
-As enterprise deployments scale across dozens of applications, environments, and compliance regimes, hard-coding domain rules in Python creates three bottlenecks:
+As enterprise deployments scale across dozens of applications, environments, and compliance regimes, hard-coding all domain rules in Python creates three bottlenecks:
 1. **Causal Ordering Races**: Concurrent webhooks (`Environment` updates, `Deployment` rollouts, `PR` merges, `Control` health events) can arrive and mutate the graph out of order, causing stale priority scores or transient false alerts.
 2. **Rigid Policy Evolution**: Security teams need to author, test, shadow-evaluate, promote, and instantaneously roll back symbolic triage/escalation/governance rules without redeploying the Wattle Ward container.
 3. **Untyped Fact Coupling**: Watchers should emit immutable, contract-validated **Facts** rather than coupling external webhook payload formats directly to downstream graph side effects.
@@ -525,9 +525,9 @@ For each `LeasedFact` returned by `FactQueue.lease_next()`:
    - On transient error (e.g., `ConcurrencyConflictError` after retry budget), `nack(lease_id, dead_letter=False)`.
    - After `max_attempts` (default `5`), `nack(lease_id, dead_letter=True)` and emit DLQ telemetry.
 
-### 7.2 Mutation Matrix Addition (`MutatorPrincipal.SYMBOLIC_RECONCILER`)
+### 7.2 Mutation Matrix Enforcement (`MutatorPrincipal.SYMBOLIC_RECONCILER`)
 
-Add `MutatorPrincipal.SYMBOLIC_RECONCILER = "symbolic_reconciler"` to `domain/enums.py` and `MUTATION_MATRIX`:
+`MutatorPrincipal.SYMBOLIC_RECONCILER = "symbolic_reconciler"` is enforced in `domain/enums.py` and `MUTATION_MATRIX`:
 - **Allowed**:
   - `VulnerabilityNode`: `priority_score`, `trust_ring`, `exposure_tier`, `data_sensitivity`, `exposure_alert_open` *(strictly FORBIDDEN: `repro_status`, `enrichment_status`, `repro_script_ref`, `oracle_spec_hash`)*.
   - `PRNode`: `inherited_compliance`, `inherited_trust_ring`, `inherited_invariants`, `blocking_reason`.
@@ -691,30 +691,19 @@ Before proposing or promoting a rule pack, any engineer or MCP agent can run **`
 
 ---
 
-## 10. Contract Testing & Phased Implementation Plan
+## 10. Contract Testing, Implementation Status & Next Steps
 
-### Reusable Port Contracts (`wattle-ward-contracts`)
-1. **`FactQueueContractSuite`**: Verifies causal FIFO ordering within an `ordering_key`, parallel leasing across distinct `ordering_key`s, head-of-line exclusivity, exact dedup, lease expiration recovery, and DLQ routing.
-2. **`RuleSetProviderContractSuite`**: Verifies immutable pack persistence, SHA-256 tamper rejection, atomic pointer updates with optimistic conflict detection, proposal storage, and `<100ms` rollback pointer restoration.
+### Reusable Port Contracts (`wattle-ward-contracts`) — Implemented & Passing
+1. **`FactQueueContractSuite`** (`facts_contract.py`): Verified against `SQLiteFIFOFactQueue`, `SQSFIFOFactQueue`, and `PubSubOrderedFactQueue` (causal FIFO ordering per `ordering_key`, parallel leasing across distinct keys, head-of-line exclusivity, exact dedup, and DLQ routing).
+2. **`RuleSetProviderContractSuite`** (`rules_contract.py`): Verified against `FlatFileRuleSetProvider`, `S3RuleSetProvider`, and `GCSRuleSetProvider` (immutable versioned pack persistence, idempotent saves & hash conflict checks, SHA-256 tamper rejection, atomic pointer updates with ETag optimistic concurrency, proposal listing/updating, and active/shadow pack queries).
 
-### Phased Rollout (Zero Breaking Changes to Existing 98 Tests)
-1. **Phase 1 — Core Contracts & Ports (`wattle-ward-core` + `wattle-ward-contracts`)**:
-   - `domain/facts.py` (`FactEnvelope` + 10 typed `FactPayload` contracts + upcasters).
-   - `domain/rules.py` (`SymbolicRule` DSL, `RulePackManifest`, `RulePackPointer`, `RulePackProposal`, `RuleDryRunReport`, `RulePackShadowDiff`, `RulePromotionAttestationToken`).
-   - `ports/facts.py` (`FactQueue`) & `ports/rules.py` (`RuleSetProvider`).
-   - `MutatorPrincipal.SYMBOLIC_RECONCILER` in `mutation_matrix.py`.
-   - `FactQueueContractSuite` & `RuleSetProviderContractSuite`.
-2. **Phase 2 — Reconciler, Designer, Dry-Run Evaluator & Governance (`wattle-ward-core`)**:
-   - Pure-Python `SymbolicRuleEvaluator` (stratified fixed-point + safe predicate engine + static linter).
-   - `RuleDesignerService` (`describe_rule_dsl`, `lint_rule_pack`) & `RuleDryRunEvaluator` (in-memory copy-on-write overlay over live `GraphStore`, exact effective node/edge/priority/workflow diffs + `baseline_diff_vs_active`, zero side effects).
-   - `FactReconciler` (FIFO lease loop, base fact materialization, active + shadow evaluation, `ReasoningTrace` emission).
-   - `RulePackGovernanceService` (propose → validate/replay → shadow → single-use Ed25519 HITL promote → zero-auth `<100ms` rollback).
-   - Default built-in starter rule pack (`core-posture-rules` v1).
-3. **Phase 3 — Local, AWS & GCP Adapters (`wattle-ward-local`, `wattle-ward-aws`, `wattle-ward-gcp`)**:
-   - `SQLiteFIFOFactQueue` & `FlatFileRuleSetProvider` (with YAML/JSON support).
-   - `SQSFIFOFactQueue` & `S3RuleSetProvider` (AWS Option A).
-   - `PubSubOrderedFactQueue` & `GCSRuleSetProvider` (GCP Option B).
-   - Contract-verify all 6 adapters against `FactQueueContractSuite` and `RuleSetProviderContractSuite`.
-4. **Phase 4 — Watcher Migration, Runtime Wiring, HTTP & MCP Tools (`wattle-ward-runtime`)**:
-   - Upgrade watchers to emit typed `FactEnvelope`s onto `FactQueue` (with synchronous drain option in single-container dev/test mode).
-   - Wire `WATTLE_FACT_QUEUE_BACKEND`, `WATTLE_RULES_BACKEND`, `WATTLE_RULES_DIR` into `WattleWardSettings`, `ProviderRegistry`, `WattleWardContainer`, FastAPI routes, all 11 new MCP tools (designer, dry-run eval, propose, validate, shadow, Ed25519 challenge+promote, zero-auth rollback), and `wattle-ward worker`.
+### Implementation Status
+- [x] **Phase 1 — Core Contracts & Ports (`wattle-ward-core` + `wattle-ward-contracts`)**: `domain/facts.py` (11 discriminated `FactPayload` schemas + upcaster registry), `domain/rules.py`, `ports/facts.py`, `ports/rules.py`, `MutatorPrincipal.SYMBOLIC_RECONCILER` in `mutation_matrix.py`, 9 `MetricNames`, and both reusable contract suites.
+- [x] **Phase 2 — Reconciler, Designer, Dry-Run Evaluator & Governance (`wattle-ward-core`)**: `SymbolicRuleEvaluator` (all operators, neighbor queries, stratified derived facts, ReDoS/cycle/Mutation-Matrix linter), `RuleDesignerService`, copy-on-write `DryRunOverlayGraphStore` & `RuleDryRunEvaluator`, `FactReconciler` (active + passive shadow diffing + `ReasoningTrace` persistence + retry/DLQ), `RulePackGovernanceService` (propose → validate → shadow → single-use Ed25519 HITL promote → `<100ms` zero-auth rollback), and starter `default_core_posture_pack()`.
+- [x] **Phase 3 — Local, AWS & GCP Adapters (`wattle-ward-local`, `wattle-ward-aws`, `wattle-ward-gcp`)**: `SQLiteFIFOFactQueue`, `FlatFileRuleSetProvider`, `SQSFIFOFactQueue`, `S3RuleSetProvider`, `PubSubOrderedFactQueue`, and `GCSRuleSetProvider` — all 6 contract-verified.
+- [x] **Phase 4 — Runtime Wiring, HTTP Endpoints & 11 MCP Tools (`wattle-ward-runtime`)**: `WATTLE_FACT_QUEUE_BACKEND`, `WATTLE_RULES_BACKEND`, `WATTLE_RULES_DIR` in `WattleWardSettings`, `ProviderRegistry`, `WattleWardContainer`, all 12 HTTP endpoints (`/rules/*`, `/emergency/rules/rollback/{pack_id}`, `/facts/*`), and all 11 MCP tools (`15` readonly / `26` full).
+
+### Future Enhancements (Post-Implementation)
+- **FIFO-First Default Watcher Routing**: Optionally route existing direct-write webhook watchers (`DeploymentInfraWatcher`, `GitHubPRWatcher`, `JiraProjectWatcher`) through `FactQueue` + `FactReconciler` by default via a runtime feature flag (`WATTLE_WATCHERS_USE_FACT_QUEUE=true`).
+- **Continuous Background Reconciler Loop**: Add dedicated `FactReconciler.drain_queue()` polling inside `wattle-ward worker` alongside the existing debounce flusher and event outbox replay loop.
+- **YAML Rule Pack Serialization**: Optional YAML front-end parser alongside canonical flat JSON for GitOps-managed rule repositories.

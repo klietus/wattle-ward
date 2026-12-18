@@ -22,12 +22,12 @@ This document describes the implemented Python software architecture of **Wattle
 
 ```mermaid
 flowchart TD
-    LOCAL["wattle-ward-local\n(SQLite, Local CAS, Memory Bus,\nSubprocess Sandbox, Ed25519,\nJev HTTP & Local Models, CVE Enrichment)"]
-    AWS["wattle-ward-aws\n(AWS Option A Configs & Stubs)"]
-    GCP["wattle-ward-gcp\n(GCP Option B Configs & Stubs)"]
-    CONTRACTS["wattle-ward-contracts\n(10 Reusable Port Contract Suites)"]
-    RUNTIME["wattle-ward-runtime\n(Settings, Entry-Point Registry,\nDI Container, FastAPI, MCP, CLI)"]
-    CORE["wattle-ward-core\n(PURE PYTHON: pydantic + uuid6 ONLY)"]
+    LOCAL["wattle-ward-local\n(SQLite Graph/Ledger/Gate/FIFO Queue,\nFlat Rules, Local CAS, Ed25519, Jev, OSV,\nAST/GitHub Reachability, SaaS Sandbox, LLM, Telemetry)"]
+    AWS["wattle-ward-aws\n(AWS Option A boto3 Implementations:\nNeptune, DynamoDB, SQS FIFO, S3 Rules/CAS,\nEventBridge, Firecracker, KMS, WAFv2, CloudWatch)"]
+    GCP["wattle-ward-gcp\n(GCP Option B google-cloud-* Implementations:\nSpanner, Firestore, Pub/Sub Ordered, GCS Rules/CAS,\ngVisor GCE, Cloud KMS, Cloud Armor, Monitoring)"]
+    CONTRACTS["wattle-ward-contracts\n(16 Reusable Port Contract Suites)"]
+    RUNTIME["wattle-ward-runtime\n(Settings, Entry-Point Registry,\nDI Container, FastAPI, MCP 15/26 Tools, CLI)"]
+    CORE["wattle-ward-core\n(PURE PYTHON: pydantic + uuid6 ONLY;\n13 Node Types, 19 Ports, Symbolic Rules Engine)"]
 
     LOCAL --> CORE
     AWS --> CORE
@@ -86,12 +86,13 @@ flowchart LR
 
 ## 4. Symbolic Graph Schema Design (One File Per Node Type)
 
-Each of the 12 domain node types lives in its own dedicated Pydantic v2 file (`frozen=True, extra="forbid"`) under `packages/wattle-ward-core/src/wattle_ward_core/domain/nodes/`:
+Each of the **13 domain node types** lives in its own dedicated Pydantic v2 file (`frozen=True, extra="forbid"`) under `packages/wattle-ward-core/src/wattle_ward_core/domain/nodes/`:
 
 | Node Type | File | Purpose |
 |---|---|---|
-| `EnvironmentNode` | `environment.py` | Trust ring (`ring_0`–`ring_3`), exposure tier, compliance domains, staging target metadata |
+| `EnvironmentNode` | `environment.py` | Per-app environment lifecycle (`dev`\|`qa`\|`staging`\|`pr_preview`\|`canary`\|`production`), trust ring, exposure tier, `base_url`, `repro_target_eligible` (forced `False` for `production`) |
 | `ProjectNode` | `project.py` | Team ownership, lifecycle state, compliance scope, invariants |
+| `ApplicationNode` | `application.py` | Enterprise application grouping 1..N `ServiceNode`s and owning its own `EnvironmentNode` matrix (`default_staging_env_id`) |
 | `ServiceNode` | `service.py` | Repo URL, `CODEOWNERS`, git velocity owner, routing queue, deprecation flag |
 | `EndpointNode` | `endpoint.py` | HTTP/RPC method, path, ingress exposure, auth scheme, API version |
 | `PRNode` | `pull_request.py` | PR status, commit SHA, candidate image, inherited compliance/ring/invariants/oracles |
@@ -116,4 +117,16 @@ Each of the 12 domain node types lives in its own dedicated Pydantic v2 file (`f
 2. **Executable Mutation Matrix (`domain/mutation_matrix.py`)**: `SymbolicGraphService` validates both `MutatorPrincipal` field-level permissions and entity FSM transitions before any write. For example, `ENRICHMENT_PIPELINE` is barred from modifying `repro_status`; only `HITL_ATTESTATION_GATE` may promote `ControlNode` `shadow -> enforced`; a `rolled_back` control cannot jump directly back to `enforced`.
 3. **Optimistic Concurrency & Rollback Priority**: `GraphStore.upsert_node(..., expected_version=...)` raises `ConcurrencyConflictError` on concurrent watcher races. `ZeroAuthRollbackEngine` automatically retries read-modify-write on conflict so benign concurrent telemetry updates can never block an emergency rollback.
 4. **Transactional Outbox & Loop Safety**: Every mutation writes `GraphStore` → durable `StateChangeEvent(published=False)` in `LedgerStore` → `EventBus.publish` → `mark_event_published`. `replay_unpublished_events()` recovers events after transient bus failures. Subscriptions deduplicate via `(node_id, state_version_hash, subscription_id)` and enforce `hop_count <= max_hops`.
-5. **Deterministic Reasoning Traces ("Check My Work")**: Every priority score, enrichment applicability verdict, PR inheritance decision, and Naked Repro evaluation persists an immutable `ReasoningTrace` with exact traversed symbols and a SHA-256 proof hash.
+5. **Deterministic Reasoning Traces ("Check My Work")**: Every priority score, enrichment applicability verdict, PR inheritance decision, symbolic rule reconciliation, and Naked Repro evaluation persists an immutable `ReasoningTrace` with exact traversed symbols and a SHA-256 proof hash.
+
+---
+
+## 6. Fact Contracts, Causal FIFO Reconciliation & Flat-Storage Symbolic Rules
+
+In addition to direct reactive `EventBus` workflows, Wattle Ward implements a declarative, versioned **Symbolic Rules Engine** (full specification in [`docs/rules-engine-design.md`](rules-engine-design.md)):
+
+- **Typed Fact Contracts (`domain/facts.py`)**: Immutable, content-hashed `FactEnvelope` records across 11 discriminated `FactPayload` schemas with sequential `schema_version` upcasters.
+- **Partitioned Causal FIFO Fact Queue (`ports/facts.py`)**: Enforces strict head-of-line exclusivity per `ordering_key` with exact deduplication and DLQ routing across `SQLiteFIFOFactQueue` (Local), `SQSFIFOFactQueue` (AWS), and `PubSubOrderedFactQueue` (GCP).
+- **Flat-Storage Versioned Rule Packs (`ports/rules.py`)**: Immutable SHA-256-verified manifests plus ETag-locked atomic pointers (`active`, `shadow`, `previous_active`) across `FlatFileRuleSetProvider` (Local), `S3RuleSetProvider` (AWS), and `GCSRuleSetProvider` (GCP).
+- **Rule Designer & Side-Effect-Free Live-Graph Dry-Run (`rules/designer.py`)**: Allows engineers and MCP agents to introspect the DSL (`describe_rule_dsl`), statically lint drafts (ReDoS, cycles, Mutation Matrix), and run copy-on-write dry-runs against the live Symbolic Graph (`dry_run_evaluate_rule_pack`) returning exact projected diffs with zero writes.
+- **Operational Asymmetry Over Rules (`rules/governance.py`)**: Rolling forward requires `propose` → `validate` → optional `shadow` → single-use nonce **Ed25519 HITL promotion**; rolling back (`POST /emergency/rules/rollback/{pack_id}` or MCP `rollback_rule_pack`) is **zero-auth**, bypasses the FIFO queue, completes in `<100ms`, and prevents direct re-promotion of reverted versions.

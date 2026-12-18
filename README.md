@@ -32,12 +32,13 @@ flowchart LR
 
     subgraph Core["Deterministic Control Plane (wattle-ward-core)"]
         SG["Symbolic Graph (13 Node Types) + Mutation Matrix + Outbox"]
+        FQ["FIFO FactQueue + Flat-Storage Symbolic Rules Engine (Dry-Run + Shadow)"]
         CAS["WORM Content-Addressed Artifact Store (SHA-256)"]
         ENR["Ordered Enrichment: OSV Live -> AST Code Reachability"]
         S2["Stage 2 Virgin Cold-Boot Oracle Validation"]
-        HITL["Ed25519 Single-Use Nonce HITL Gate"]
+        HITL["Ed25519 Single-Use Nonce HITL Gate (Controls & Rules)"]
         NRG["Naked Repro Gate & CI Regression Corpus"]
-        RB["Zero-Auth Atomic Rollback (<100ms, Bypasses Gates)"]
+        RB["Zero-Auth Atomic Rollback (<100ms, Bypasses Gates & Queue)"]
     end
 
     subgraph Neural["Unprivileged Neural / Probabilistic Plane"]
@@ -75,11 +76,11 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    LOCAL["wattle-ward-local (SQLite, CAS, Ed25519, Jev, OSV, AST Reachability, SaaS Sandbox, LLM Agents, Telemetry)"]
-    AWS["wattle-ward-aws (Neptune, DynamoDB, S3 Lock, EventBridge, Firecracker, KMS, WAFv2, CloudWatch)"]
-    GCP["wattle-ward-gcp (Spanner, Firestore, GCS WORM, Pub/Sub, gVisor, Cloud KMS, Cloud Armor, Monitoring)"]
-    CONTRACTS["wattle-ward-contracts (14 Reusable Port Contract Suites)"]
-    RUNTIME["wattle-ward-runtime (FastAPI, FastMCP, CLI, ProviderRegistry via entry_points)"]
+    LOCAL["wattle-ward-local (SQLite + FIFO Queue, Flat Rules, CAS, Ed25519, Jev, OSV, AST/GitHub Reachability, SaaS Sandbox, LLM, Telemetry)"]
+    AWS["wattle-ward-aws (Neptune, DynamoDB, SQS FIFO, S3 Rules & Lock, EventBridge, Firecracker, KMS, WAFv2, CloudWatch)"]
+    GCP["wattle-ward-gcp (Spanner, Firestore, Pub/Sub Ordered, GCS Rules & WORM, gVisor, Cloud KMS, Cloud Armor, Monitoring)"]
+    CONTRACTS["wattle-ward-contracts (16 Reusable Port Contract Suites)"]
+    RUNTIME["wattle-ward-runtime (FastAPI, FastMCP 15/26 Tools, CLI, ProviderRegistry via entry_points)"]
     CORE["wattle-ward-core (PURE PYTHON: pydantic + uuid6 ONLY)"]
 
     LOCAL --> CORE
@@ -144,7 +145,7 @@ Running `uv run wattle-ward demo` executes the full deterministic lifecycle end-
 | [`docs/configuration.md`](docs/configuration.md) | Complete `WATTLE_*` environment variable reference, per-port backend selection, Jev config, `FeedGateCalibration`, SaaS staging target config, LLM & telemetry config, AWS/GCP config models |
 | [`docs/architecture.md`](docs/architecture.md) | 6-package dependency DAG, Self-Hosted Snapshot vs. SaaS Remote Staging topologies, 13 per-node schemas (`ApplicationNode` + multi-app `EnvironmentNode`) + upcasters, Mutation Matrix, concurrency & outbox guarantees |
 | [`docs/providers.md`](docs/providers.md) | All 19 `Protocol` ports (including `FactQueue` & flat-storage `RuleSetProvider`), Local/AWS/GCP matrix, Jev wire contract, Live OSV & Code Reachability Enrichment, Pluggable Metrics & Telemetry Providers (`prometheus`/`otlp`/`statsd`/`cloudwatch`/`gcp`), SaaS staging runner & typed LLM agents, writing & contract-testing custom providers |
-| [`docs/workflows.md`](docs/workflows.md) | All 7 deterministic workflows (Feed Gate, Intake & Enrichment, Two-Stage Verification, Mitigation & HITL, Code Remediation, Naked Repro & CI Regression Gate, Zero-Auth Rollback) + reactive bus subscriptions |
+| [`docs/workflows.md`](docs/workflows.md) | All 8 deterministic workflows (Feed Gate, Intake & Enrichment, Two-Stage Verification, Mitigation & HITL, Code Remediation, Naked Repro & CI Regression Gate, Zero-Auth Rollback, Causal FIFO Reconciliation & Governed Rules) + reactive bus subscriptions |
 | [`docs/rules-engine-design.md`](docs/rules-engine-design.md) | Design & architecture for typed Fact Contracts, partitioned FIFO Fact Queue, deterministic Symbolic Reconciler, flat-storage versioned/promotable/rollbackable Rule Packs, Rule Designer, side-effect-free Live-Graph Dry-Run Evaluator, and 11 rule MCP tools |
 | [`docs/use-cases.md`](docs/use-cases.md) | End-to-end operational scenarios with concrete HTTP, CLI, and MCP (`readonly` & `full`) examples |
 | [`docs/system-design.md`](docs/system-design.md) | Source technical specification & cloud reference architectures (AWS Option A & GCP Option B) |

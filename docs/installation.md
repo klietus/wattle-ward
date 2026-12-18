@@ -96,14 +96,20 @@ docker run --rm -v wattle_data:/data wattle-ward:local \
   docker compose --profile distributed up -d
   ```
 
+- **Live interactive showcase stack** — launches Wattle Ward, an intentionally vulnerable staging target app, and Prometheus:
+  ```bash
+  docker compose -f docker-compose.demo.yml up --build
+  python3 demo/run_live_demo.py
+  ```
+
 ---
 
 ## Connecting to Claude Code / Claude Desktop (MCP)
 
 Wattle Ward ships with an official MCP server (`MCPServer`) supporting two privilege levels:
 
-- **`--mode readonly` (7 tools)**: Safe for all developers (blast radius, compensating controls, deployment lineage, reasoning traces, posture changelog, unresolved queue, evidence bundle read).
-- **`--mode full` (12 tools)**: For AppSec operators (adds `dispatch_enrichment`, `dispatch_reproduction`, `request_enforcement_token`, `submit_attestation`, and zero-auth `abort_mitigation_rollback`).
+- **`--mode readonly` (15 tools)**: Safe for all developers and read-only agents (blast radius, compensating controls, deployment lineage, reasoning traces, posture changelog, unresolved queue, evidence bundle read, AST/GitHub dependency reachability, telemetry snapshot, multi-app environment listing, plus read-only rule designer, pack inspection, side-effect-free live-graph dry-run evaluation, and FIFO fact queue inspection).
+- **`--mode full` (26 tools)**: For AppSec operators (adds `dispatch_enrichment`, `dispatch_reproduction`, `request_enforcement_token`, `submit_attestation`, zero-auth `abort_mitigation_rollback`, and all 6 rule governance tools: `propose_rule_pack`, `validate_rule_pack_proposal`, `deploy_shadow_rule_pack`, `request_rule_promotion_challenge`, Ed25519 `promote_rule_pack`, and zero-auth `rollback_rule_pack`).
 
 ### Example MCP Client Configuration (`stdio`)
 

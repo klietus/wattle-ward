@@ -1,6 +1,6 @@
 # Workflows & Reactive Pipelines
 
-Wattle Ward runs **7 deterministic workflows** connected by an idempotent, loop-safe reactive `EventBus`. Every graph mutation records an immutable `StateChangeEvent` in `LedgerStore` and triggers subscribed workflows keyed by `(node_id, state_version_hash, subscription_id)`.
+Wattle Ward runs **8 deterministic workflows** connected by an idempotent, loop-safe reactive `EventBus` and a partitioned causal FIFO `FactQueue`. Every graph mutation records an immutable `StateChangeEvent` in `LedgerStore` and triggers subscribed workflows keyed by `(node_id, state_version_hash, subscription_id)`.
 
 ---
 
@@ -105,6 +105,18 @@ Implements Section 3's `Correlate -> Fix -> Test` loop:
 - **Manual Trigger**: `POST /emergency/rollback/{vuln_id}` or MCP `abort_mitigation_rollback(vuln_id, reason)` — **zero authentication**, bypasses all feed gates.
 - **Automated Circuit Breaker**: `CircuitBreakerMonitor` watches `GatewayTelemetrySample` streams and triggers rollback automatically if `error_5xx_delta_pct >= 0.05` or `p99_latency_delta_ms >= 5.0` sustained for `>= 30s`.
 - **Atomic Execution**: Verifies `rollback_spec` SHA-256 against CAS, unbinds edge filter (`<100ms` SLO), retries across `ConcurrencyConflictError` so concurrent telemetry updates can never block a revert, forces `ControlNode -> rolled_back`, re-opens exposure alerts, emits repeated-rollback anomaly telemetry, and persists a `RollbackReceipt`.
+
+---
+
+## Workflow 8: Causal FIFO Fact Reconciliation & Governed Symbolic Rules (`rules/reconciler.py`, `rules/designer.py`, `rules/governance.py`)
+
+1. **Fact Enqueue & Causal FIFO Lease (`FactQueue`)**: Watcher-emitted `FactEnvelope`s enqueue onto partitioned FIFO queues (`ordering_key`, e.g. `app:checkout`). `FactReconciler` leases at most one in-flight fact per `ordering_key`, deduplicates exact replays, retries transient errors, and dead-letters poison payloads after `max_attempts`.
+2. **Materialize & Stratified Rule Evaluation (`SymbolicRuleEvaluator`)**: Materializes base node updates, loads SHA-256-verified active rule packs from flat storage (`RuleSetProvider`), evaluates rules in deterministic `(stratum, priority, pack_id, rule_id)` order (supporting neighbor queries and derived facts), applies mutations strictly under `MutatorPrincipal.SYMBOLIC_RECONCILER`, and writes a verifiable `ReasoningTrace`.
+3. **Passive Shadow Evaluation**: Simultaneously runs any attached `shadow_version` pack in dry-run mode on live FIFO facts without committing side effects, emitting `RulePackShadowDiff` records when active vs. shadow diverge.
+4. **Designer, Live-Graph Dry-Run & Governed Lifecycle**:
+   - Engineers and MCP agents call `describe_rule_dsl` and `dry_run_evaluate_rule_pack` (zero writes via `DryRunOverlayGraphStore`) to preview exact projected diffs and `baseline_diff_vs_active`.
+   - `propose_pack` → `validate_proposal` → optional `deploy_shadow_pack` → `request_promotion_challenge` → **Ed25519 signed `promote_rule_pack`** atomically swaps the active pointer.
+   - `POST /emergency/rules/rollback/{pack_id}` or MCP `rollback_rule_pack` executes a **zero-auth `<100ms`** atomic revert bypassing the FIFO queue and marking the reverted version `rolled_back`.
 
 ---
 

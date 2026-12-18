@@ -39,7 +39,7 @@ Concrete walkthroughs showing how AppSec engineers, platform operators, develope
 **Scenario**: Wattle Ward runs as a SaaS platform protecting a multi-service tenant whose application cannot be pulled into a local container snapshot.
 
 1. **Register Staging Target in the Symbolic Graph**:
-   - `DeploymentInfraWatcher` registers `EnvironmentNode(node_id="env:tenant-staging", tier="ring_1", extensions={"staging_base_url": "https://staging.tenant.example", "egress_allowlist": ["staging.tenant.example"]})` and `EndpointNode(node_id="ep:tenant/POST/v2/webhooks", path="/v2/webhooks")`.
+   - `DeploymentInfraWatcher` registers `ApplicationNode(node_id="app:tenant-checkout", default_staging_env_id="env:tenant-staging")`, `EnvironmentNode(node_id="env:tenant-staging", environment_kind="staging", application_id="app:tenant-checkout", tier="ring_1", base_url="https://staging.tenant.example", egress_allowlist=["staging.tenant.example"], repro_target_eligible=True)`, and `EndpointNode(node_id="ep:tenant/POST/v2/webhooks", path="/v2/webhooks")`. (`EnvironmentTargetResolver` automatically enforces that `production` environments are never repro-target eligible.)
 2. **Agentic Repro Execution**:
    - Stage 1 provisions an ephemeral agentic runner container with egress restricted *exclusively* to `https://staging.tenant.example` (blocking prod and metadata IPs). The agent probes staging and emits a standalone `repro.sh` + `OracleSpec`.
    - Stage 2 provisions a fresh, clean runner container with zero shared state and runs the CAS-verified `repro.sh` directly against staging to confirm `repro_status=confirmed`.
@@ -144,3 +144,28 @@ Software engineers run `wattle-ward mcp --mode readonly --transport stdio` from 
   WATTLE_STRUCTURED_LOGS=true \
   wattle-ward serve
   ```
+
+---
+
+## Use Case 9: MCP-Driven Rule Authoring, Side-Effect-Free Live-Graph Dry-Run, Ed25519 Promotion & Zero-Auth Rollback
+
+**Scenario**: An AppSec engineer (or connected MCP assistant) wants to introduce a new symbolic rule pack that escalates open vulnerabilities and opens exposure alerts whenever a service deploys to `prod_100`, preview its exact blast radius on the live graph before proposing it, promote it with Ed25519 hardware-key approval, and retain instant zero-auth rollback.
+
+1. **Discover Rule DSL & Allowed Fields (`--mode readonly` or `--mode full`)**:
+   - MCP: `describe_rule_dsl()` (or `GET /rules/dsl`) → returns all 11 `FactType` JSON schemas, supported operators, allowed `MutatorPrincipal.SYMBOLIC_RECONCILER` fields, and explicitly forbidden fields (`VulnerabilityNode.repro_status`, `ControlNode.enforcement_state`, etc.).
+2. **Evaluate Draft Against the Live Graph With Zero Side Effects**:
+   - MCP: `dry_run_evaluate_rule_pack(candidate_manifest={...}, sample_facts=[...], include_active_diff=True)` (or `POST /rules/dry-run`).
+   - Returns `effective_node_diffs`, `effective_priority_deltas`, `effective_workflows_triggered`, `baseline_diff_vs_active`, `lint_diagnostics`, `mutation_matrix_violations`, and `side_effects_committed: false` without writing a single byte to the live `GraphStore`.
+3. **Propose, Validate, Shadow & Promote With Ed25519 Auth (`--mode full`)**:
+   - `propose_rule_pack(manifest={...}, proposed_by="sec-eng@acme.io", rationale="Escalate prod_100 deploys")`
+   - `validate_rule_pack_proposal(proposal_id="rprop-...")`
+   - `deploy_shadow_rule_pack(proposal_id="rprop-...")` → live FIFO facts emit passive `RulePackShadowDiff` telemetry visible via `inspect_fact_queue_status()`.
+   - `request_rule_promotion_challenge(proposal_id="rprop-...")` → mints a single-use Ed25519 challenge nonce.
+   - Sign with the authorized Ed25519 private key and call `promote_rule_pack(token={...})` (or `POST /rules/proposals/{proposal_id}/promote`) → atomically swaps the flat-storage `active_version` pointer.
+4. **Zero-Auth `<100ms` Emergency Rule Rollback**:
+   ```bash
+   curl -X POST http://localhost:8000/emergency/rules/rollback/prod-escalation \
+     -H "Content-Type: application/json" \
+     -d '{"reason": "unexpected_alert_volume"}'
+   ```
+   Or via MCP: `rollback_rule_pack(pack_id="prod-escalation", reason="unexpected_alert_volume")`. Reverts to `previous_active_version` in `<100ms` bypassing the FIFO queue and prevents the rolled-back version from re-promoting directly.
