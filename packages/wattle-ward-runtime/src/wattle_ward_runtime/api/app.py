@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import uuid6
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from wattle_ward_core.domain.errors import (
     AttestationVerificationError,
@@ -28,6 +30,18 @@ from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_runtime.api.auth import verify_webhook_signature
 from wattle_ward_runtime.config import WattleWardSettings
 from wattle_ward_runtime.container import WattleWardContainer
+from wattle_ward_runtime.soc import (
+    build_soc_snapshot,
+    format_sse_frame,
+    run_soc_live_simulation,
+)
+
+_UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+_ASSET_CONTENT_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+}
 
 
 class EmergencyRollbackRequest(BaseModel):
@@ -90,6 +104,11 @@ class SchedulerJobRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     force: bool = True
     release_on_complete: bool = False
+
+
+class SOCSimulateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    step_delay_ms: int = 200
 
 
 def create_app(
@@ -567,5 +586,92 @@ def create_app(
             return res.to_dict()
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Live SOC Operations Console UI, Snapshot API & Real-Time SSE Stream
+    # ------------------------------------------------------------------
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/soc", response_class=HTMLResponse)
+    async def soc_console_index() -> HTMLResponse:
+        index_path = _UI_DIR / "index.html"
+        if not index_path.is_file():
+            raise HTTPException(status_code=404, detail="SOC console UI assets not found")
+        return HTMLResponse(content=index_path.read_text(encoding="utf-8"))
+
+    @app.get("/soc/assets/{filename}")
+    async def soc_console_asset(filename: str) -> Response:
+        if "/" in filename or "\\" in filename or ".." in filename:
+            raise HTTPException(status_code=400, detail="Invalid asset path")
+        asset_path = _UI_DIR / filename
+        if not asset_path.is_file() or asset_path.suffix not in _ASSET_CONTENT_TYPES:
+            raise HTTPException(status_code=404, detail=f"SOC asset '{filename}' not found")
+        return Response(
+            content=asset_path.read_bytes(),
+            media_type=_ASSET_CONTENT_TYPES[asset_path.suffix],
+        )
+
+    @app.get("/api/soc/snapshot")
+    async def soc_snapshot(stream_limit: int = 60, top_n: int = 10) -> dict[str, Any]:
+        return await build_soc_snapshot(
+            active_container,
+            stream_limit=max(1, min(stream_limit, 200)),
+            top_n=max(1, min(top_n, 50)),
+        )
+
+    @app.get("/api/soc/stream")
+    async def soc_stream(
+        request: Request,
+        max_events: int | None = None,
+    ) -> StreamingResponse:
+        async def _event_generator() -> AsyncIterator[str]:
+            sent = 0
+            initial = await build_soc_snapshot(active_container)
+            yield format_sse_frame("snapshot", initial)
+            sent += 1
+            if max_events is not None and sent >= max_events:
+                return
+
+            sub_iter = active_container.soc_hub.subscribe().__aiter__()
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        frame = await asyncio.wait_for(sub_iter.__anext__(), timeout=15.0)
+                    except TimeoutError:
+                        yield format_sse_frame("heartbeat", {"timestamp": time.time()})
+                        continue
+                    yield format_sse_frame(str(frame["event"]), dict(frame["data"]))
+                    sent += 1
+                    if max_events is not None and sent >= max_events:
+                        break
+                    refreshed = await build_soc_snapshot(active_container)
+                    yield format_sse_frame("snapshot", refreshed)
+                    sent += 1
+                    if max_events is not None and sent >= max_events:
+                        break
+            finally:
+                await sub_iter.aclose()  # type: ignore[attr-defined]
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post("/api/soc/simulate")
+    async def soc_simulate(body: SOCSimulateRequest | None = None) -> dict[str, Any]:
+        if active_container.settings.env != "dev":
+            raise HTTPException(
+                status_code=403,
+                detail="Live SOC simulation endpoint is disabled outside WATTLE_ENV=dev",
+            )
+        req = body or SOCSimulateRequest()
+        return await run_soc_live_simulation(active_container, step_delay_ms=req.step_delay_ms)
 
     return app

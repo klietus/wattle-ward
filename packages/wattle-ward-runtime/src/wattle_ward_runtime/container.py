@@ -63,6 +63,7 @@ from wattle_ward_core.workflows.verification import TwoStageVerificationWorkflow
 
 from wattle_ward_runtime.config import WattleWardSettings
 from wattle_ward_runtime.registry import ProviderRegistry
+from wattle_ward_runtime.soc import SOCEventHub
 
 
 def default_feed_calibrations() -> dict[str, FeedGateCalibration]:
@@ -362,6 +363,10 @@ class WattleWardContainer:
                 naked_repro_workflow=self.naked_repro_workflow,
             )
 
+        # Live SOC Operations Console SSE event broadcaster (always active on EventBus)
+        self.soc_hub = SOCEventHub()
+        self.soc_hub.register_bus_listeners(self)
+
         self._started = False
 
     def _register_default_scheduled_jobs(self) -> None:
@@ -434,7 +439,11 @@ class WattleWardContainer:
             await self.gate_state_store.close()
             await self.ledger_store.close()
             await self.graph_store.close()
-            self._started = False
+            # Live SOC Operations Console SSE event broadcaster (always active on EventBus)
+        self.soc_hub = SOCEventHub()
+        self.soc_hub.register_bus_listeners(self)
+
+        self._started = False
 
     async def inspect_fact_queue_status(self, *, dlq_limit: int = 20) -> dict[str, Any]:
         """Return FIFO fact queue depth, recent dead letters, and recent shadow rule diffs."""

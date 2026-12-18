@@ -8,6 +8,13 @@
 
 **Wattle Ward** is an agentic vulnerability triage, reproduction, and deterministic mitigation platform written in Python 3.12. It connects external security and infrastructure signals to an auditable **Symbolic Graph**, verifies exploitability in isolated sandboxes, synthesizes and shadow-tests edge mitigations, and governs production changes with cryptographic human-in-the-loop sign-off and instant zero-auth rollback.
 
+<p align="center">
+  <img src="docs/soc-console.png" alt="Wattle Ward SOC Symbolic Operations Console showing the live interactive Symbolic Graph, Top 10 Severe Vulnerabilities tracker, and real-time streaming workflow feed" width="100%" />
+</p>
+<p align="center">
+  <em>Wattle Ward SOC Operations Console — live Symbolic Graph topology, Top 10 severe vulnerability tracker with zero-auth rollback, and real-time SSE workflow stream (served directly by <code>wattle-ward serve</code> at <code>/</code>).</em>
+</p>
+
 ---
 
 ## Why Neuro-Symbolic AI?
@@ -122,7 +129,7 @@ Clean boundaries decay when left to convention. Wattle Ward enforces hexagonal s
 uv sync --all-packages
 uv run wattle-ward demo
 
-# Start the HTTP control plane (webhooks, rules API, /metrics, zero-auth rollback)
+# Start the HTTP control plane + live SOC Operations Console (http://127.0.0.1:8000/)
 uv run wattle-ward serve --host 127.0.0.1 --port 8000
 
 # Connect an AI assistant via MCP (readonly: 15 tools | full: 26 tools)

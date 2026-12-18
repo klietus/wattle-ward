@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wattle Ward // SOC Symbolic Operations Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/soc/assets/soc.css" />
+</head>
+<body>
+  <div class="soc-shell">
+    <!-- Top Tactical Telemetry Strip -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" fill="none">
+            <polygon points="18,2 33,10.5 33,25.5 18,34 3,25.5 3,10.5" stroke="#e8b931" stroke-width="2" fill="rgba(232,185,49,0.08)" />
+            <polygon points="18,8 27,13 27,23 18,28 9,23 9,13" stroke="#00d2d3" stroke-width="1.3" fill="none" opacity="0.8" />
+            <circle cx="18" cy="18" r="3.2" fill="#e8b931" />
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-title">WATTLE WARD <span class="brand-tag">SOC CONSOLE</span></div>
+          <div class="brand-sub">NEURO-SYMBOLIC VULNERABILITY &amp; MITIGATION CONTROL PLANE</div>
+        </div>
+      </div>
+
+      <!-- 5-Stage Pipeline Live Counters -->
+      <nav class="pipeline-strip" aria-label="Vulnerability lifecycle stages">
+        <button class="stage-pill stage-detected" data-stage-filter="detected" title="Filter workflow by Detected">
+          <span class="pill-label">DETECTED</span>
+          <span class="pill-count" id="count-detected">0</span>
+        </button>
+        <span class="stage-arrow" aria-hidden="true">›</span>
+        <button class="stage-pill stage-validated" data-stage-filter="validated" title="Filter workflow by Validated">
+          <span class="pill-label">VALIDATED</span>
+          <span class="pill-count" id="count-validated">0</span>
+        </button>
+        <span class="stage-arrow" aria-hidden="true">›</span>
+        <button class="stage-pill stage-verified" data-stage-filter="verified" title="Filter workflow by Verified">
+          <span class="pill-label">VERIFIED</span>
+          <span class="pill-count" id="count-verified">0</span>
+        </button>
+        <span class="stage-arrow" aria-hidden="true">›</span>
+        <button class="stage-pill stage-mitigated" data-stage-filter="mitigated" title="Filter workflow by Mitigated">
+          <span class="pill-label">MITIGATED</span>
+          <span class="pill-count" id="count-mitigated">0</span>
+        </button>
+        <span class="stage-arrow" aria-hidden="true">›</span>
+        <button class="stage-pill stage-remediated" data-stage-filter="remediated" title="Filter workflow by Remediated">
+          <span class="pill-label">REMEDIATED</span>
+          <span class="pill-count" id="count-remediated">0</span>
+        </button>
+      </nav>
+
+      <!-- Live Telemetry & Action Controls -->
+      <div class="topbar-actions">
+        <div class="meta-chip" title="Symbolic Graph Nodes / Edges">
+          <span class="meta-key">GRAPH</span>
+          <span class="meta-val" id="stat-graph">0N / 0E</span>
+        </div>
+        <div class="meta-chip" title="FIFO Fact Queue Pending / Acked">
+          <span class="meta-key">FIFO</span>
+          <span class="meta-val" id="stat-fifo">0P / 0A</span>
+        </div>
+        <div class="sse-badge" id="sse-status" data-state="connecting">
+          <span class="sse-dot"></span>
+          <span id="sse-label">CONNECTING</span>
+        </div>
+        <button class="btn-simulate" id="btn-simulate" type="button" title="Run animated multi-CVE attack-to-remediation scenario (dev mode)">
+          <span class="btn-icon">▶</span> LIVE SIM
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Asymmetric Tactical Command Grid -->
+    <main class="workspace-grid">
+      <!-- LEFT / CENTER HERO: Interactive Live Symbolic Graph -->
+      <section class="panel graph-panel" aria-label="Live Symbolic Graph">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <h2>SYMBOLIC GRAPH TOPOLOGY</h2>
+            <span class="panel-subtitle" id="graph-activity-note">Awaiting live facts &amp; mutations…</span>
+          </div>
+          <div class="graph-controls">
+            <button class="icon-btn" id="btn-fit" type="button" title="Recenter and fit graph">FIT VIEW</button>
+            <button class="icon-btn" id="btn-clear-focus" type="button" title="Clear node selection">CLEAR</button>
+          </div>
+        </div>
+
+        <div class="graph-viewport" id="graph-viewport">
+          <svg id="graph-svg" class="graph-svg" role="img" aria-label="Interactive Symbolic Graph">
+            <defs>
+              <marker id="arrow-default" viewBox="0 0 10 10" refX="24" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgba(148,163,184,0.55)" />
+              </marker>
+              <marker id="arrow-active" viewBox="0 0 10 10" refX="24" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#e8b931" />
+              </marker>
+              <marker id="arrow-mitigate" viewBox="0 0 10 10" refX="24" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#10b981" />
+              </marker>
+              <marker id="arrow-vuln" viewBox="0 0 10 10" refX="24" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#ff4757" />
+              </marker>
+              <filter id="glow-gold" x="-50%" y="-50%" width="200%" height="200%">
+                <feGaussianBlur stdDeviation="4" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+            <g id="graph-camera">
+              <g id="graph-edges"></g>
+              <g id="graph-pulses"></g>
+              <g id="graph-nodes"></g>
+            </g>
+          </svg>
+
+          <!-- Empty State Overlay -->
+          <div class="graph-empty" id="graph-empty">
+            <div class="empty-reticle"></div>
+            <p class="empty-title">SYMBOLIC GRAPH STANDBY</p>
+            <p class="empty-copy">
+              Stream webhooks, enqueue FIFO facts, or trigger <strong>LIVE SIM</strong> to watch nodes, edges, oracles, and mitigations materialize in real time.
+            </p>
+          </div>
+
+          <!-- Compact Legend -->
+          <div class="graph-legend" aria-label="Node types legend">
+            <span class="legend-item"><i class="dot dot-app"></i>App / Env</span>
+            <span class="legend-item"><i class="dot dot-svc"></i>Service / Endpoint</span>
+            <span class="legend-item"><i class="dot dot-vuln"></i>Vulnerability</span>
+            <span class="legend-item"><i class="dot dot-oracle"></i>Oracle</span>
+            <span class="legend-item"><i class="dot dot-control"></i>Control</span>
+            <span class="legend-item"><i class="dot dot-pr"></i>PR / Deploy</span>
+          </div>
+
+          <!-- Slide-Over Node Inspector -->
+          <aside class="node-inspector hidden" id="node-inspector" aria-label="Selected node details">
+            <div class="inspector-header">
+              <div>
+                <span class="inspector-type" id="insp-type">NODE</span>
+                <h3 class="inspector-id" id="insp-id">—</h3>
+              </div>
+              <button class="inspector-close" id="btn-close-inspector" type="button" aria-label="Close inspector">×</button>
+            </div>
+            <div class="inspector-hash" id="insp-hash"></div>
+            <div class="inspector-body" id="insp-body"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: Top 10 Severe Vulnerabilities + Live Workflow Stream -->
+      <div class="right-column">
+        <!-- TOP RIGHT: Live Top 10 Most Severe Vulnerabilities -->
+        <section class="panel top10-panel" aria-label="Top 10 Most Severe Vulnerabilities">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>TOP 10 SEVERE VULNERABILITIES</h2>
+              <span class="panel-subtitle" id="top10-subtitle">LIVE PRIORITY RANKING</span>
+            </div>
+            <span class="count-chip" id="top10-total">0 TRACKED</span>
+          </div>
+          <div class="top10-list" id="top10-list">
+            <div class="list-empty">No vulnerabilities tracked yet.</div>
+          </div>
+        </section>
+
+        <!-- BOTTOM RIGHT: Streaming Vulnerability & Fact Workflow -->
+        <section class="panel stream-panel" aria-label="Streaming Vulnerability Workflow">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>LIVE WORKFLOW STREAM</h2>
+              <span class="panel-subtitle">DETECTED · VALIDATED · VERIFIED · MITIGATED · REMEDIATED</span>
+            </div>
+            <div class="stream-filters" id="stream-filters">
+              <button class="filter-chip active" data-filter="all" type="button">ALL</button>
+              <button class="filter-chip" data-filter="detected" type="button">DET</button>
+              <button class="filter-chip" data-filter="validated" type="button">VAL</button>
+              <button class="filter-chip" data-filter="verified" type="button">VER</button>
+              <button class="filter-chip" data-filter="mitigated" type="button">MIT</button>
+              <button class="filter-chip" data-filter="remediated" type="button">REM</button>
+            </div>
+          </div>
+          <div class="stream-feed" id="stream-feed">
+            <div class="list-empty">Listening for real-time state-change events…</div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Toast feedback for rollback / simulation actions -->
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/soc/assets/soc.js"></script>
+</body>
+</html>
