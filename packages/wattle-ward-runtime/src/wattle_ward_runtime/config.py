@@ -97,13 +97,25 @@ class WattleWardSettings(BaseSettings):
     staging_auth_token: str | None = None
     staging_regression_health_path: str | None = None
 
-    # Neural-plane LLM agents (local deterministic | llm OpenAI-compatible structured JSON)
+    # Neural-plane LLM & external sidecar agents (local | llm | decepticon | autobot)
     agent_backend: Literal["local", "llm"] = "local"
+    synthesis_backend: Literal["local", "llm", "decepticon"] | None = None
+    defense_backend: Literal["local", "llm", "autobot"] | None = None
+    remediation_backend: Literal["local", "llm", "autobot"] | None = None
     llm_endpoint: str = "https://api.openai.com/v1/chat/completions"
     llm_model: str = "gpt-4.1-mini"
     llm_api_key: str | None = None
     llm_timeout_s: float = Field(default=30.0, ge=1.0, le=180.0)
     llm_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
+    decepticon_endpoint: str = "http://127.0.0.1:8091/api/v1/repro"
+    decepticon_protocol: Literal["http", "mcp"] = "http"
+    decepticon_api_key: str | None = None
+    decepticon_timeout_s: float = Field(default=120.0, ge=1.0, le=1800.0)
+    autobot_endpoint: str = "http://127.0.0.1:8092/api/v1/blue"
+    autobot_protocol: Literal["http", "mcp"] = "http"
+    autobot_api_key: str | None = None
+    autobot_timeout_s: float = Field(default=60.0, ge=1.0, le=1800.0)
+    purple_team_max_bypass_rounds: int = Field(default=0, ge=0, le=5)
 
     # Telemetry & pluggable MetricsProvider (local | prometheus | otlp | statsd | aws_cloudwatch | gcp_monitoring)
     metrics_backend: str = "local"
@@ -153,11 +165,23 @@ class WattleWardSettings(BaseSettings):
             "staging_auth_token": self.staging_auth_token,
             "staging_regression_health_path": self.staging_regression_health_path,
             "agent_backend": self.agent_backend,
+            "synthesis_backend": self.synthesis_backend,
+            "defense_backend": self.defense_backend,
+            "remediation_backend": self.remediation_backend,
             "llm_endpoint": self.llm_endpoint,
             "llm_model": self.llm_model,
             "llm_api_key": self.llm_api_key,
             "llm_timeout_s": self.llm_timeout_s,
             "llm_temperature": self.llm_temperature,
+            "decepticon_endpoint": self.decepticon_endpoint,
+            "decepticon_protocol": self.decepticon_protocol,
+            "decepticon_api_key": self.decepticon_api_key,
+            "decepticon_timeout_s": self.decepticon_timeout_s,
+            "autobot_endpoint": self.autobot_endpoint,
+            "autobot_protocol": self.autobot_protocol,
+            "autobot_api_key": self.autobot_api_key,
+            "autobot_timeout_s": self.autobot_timeout_s,
+            "purple_team_max_bypass_rounds": self.purple_team_max_bypass_rounds,
             "metrics_backend": self.metrics_backend,
             "telemetry_service_name": self.telemetry_service_name,
             "structured_logs": self.structured_logs,

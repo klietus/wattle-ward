@@ -150,3 +150,38 @@ class RegressionGateReport(BaseModel):
     checks: list[OracleRegressionCheck] = Field(default_factory=list)
     retired_control_ids: list[str] = Field(default_factory=list)
     executed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class RulesOfEngagement(BaseModel):
+    """Deterministic scope guardrails emitted by Wattle Ward for offensive Stage 1 sidecars."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    target_url: str
+    allowed_hosts: list[str] = Field(default_factory=list)
+    allowed_playbooks: list[str] = Field(default_factory=lambda: ["web_app_exploit", "api_exploit"])
+    prohibited_capabilities: list[str] = Field(
+        default_factory=lambda: [
+            "c2",
+            "lateral_movement",
+            "persistence",
+            "credential_dumping",
+            "active_directory_pivoting",
+        ]
+    )
+    max_duration_s: int = Field(default=180, ge=5, le=1800)
+    single_target_only: bool = True
+    production_target_blocked: bool = True
+
+
+class BypassCheckRound(BaseModel):
+    """Record of one bounded Purple-Team adversarial WAF/control bypass hardening round."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    round_number: int = Field(ge=1)
+    bypass_found: bool
+    bypass_oracle_id: str | None = None
+    bypass_repro_ref: str | None = None
+    hardened_mitigation_ref: str | None = None
+    notes: str = ""

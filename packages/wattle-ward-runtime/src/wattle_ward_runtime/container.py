@@ -264,6 +264,10 @@ class WattleWardContainer:
             enforcer=self.edge_enforcer,
             environment_resolver=self.environment_resolver,
             telemetry=self.telemetry,
+            adversarial_agent=(
+                self.synthesis_agent if self.settings.purple_team_max_bypass_rounds > 0 else None
+            ),
+            max_bypass_rounds=self.settings.purple_team_max_bypass_rounds,
         )
         self.remediation_workflow = CodeRemediationWorkflow(
             graph_service=self.graph_service,

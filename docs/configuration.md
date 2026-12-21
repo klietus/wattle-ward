@@ -88,7 +88,19 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_STAGING_AUTH_HEADER_NAME` | *(unset)* | Scoped non-production auth header injected into ephemeral staging sandboxes (wiped on `destroy()`). |
 | `WATTLE_STAGING_AUTH_TOKEN` | *(unset)* | Scoped non-production auth credential paired with `WATTLE_STAGING_AUTH_HEADER_NAME` (never committed or logged). |
 | `WATTLE_STAGING_REGRESSION_HEALTH_PATH` | *(unset)* | Optional staging health path (e.g., `/healthz`) probed by `SaaSStagingSandboxRunner.run_regression_suite()`. |
-| `WATTLE_AGENT_BACKEND` | `local` | Neural-plane agent implementation: `local` (deterministic mocks) or `llm` (typed OpenAI-compatible structured JSON client for `SynthesisAgent`, `DefenseAgent`, `RemediationAgent`, and `llm_cve_research`). |
+| `WATTLE_AGENT_BACKEND` | `local` | Default neural-plane agent implementation: `local` (deterministic mocks) or `llm` (typed OpenAI-compatible structured JSON client for `SynthesisAgent`, `DefenseAgent`, `RemediationAgent`, and `llm_cve_research`). |
+| `WATTLE_SYNTHESIS_BACKEND` | *(inherits `WATTLE_AGENT_BACKEND`)* | Optional per-role override for Stage 1 `SynthesisAgent`: `local`, `llm`, or `decepticon` (`DecepticonSynthesisAgent` sidecar). |
+| `WATTLE_DEFENSE_BACKEND` | *(inherits `WATTLE_AGENT_BACKEND`)* | Optional per-role override for `DefenseAgent`: `local`, `llm`, or `autobot` (`AutoBotDefenseAgent` Blue-Cell sidecar). |
+| `WATTLE_REMEDIATION_BACKEND` | *(inherits `WATTLE_AGENT_BACKEND`)* | Optional per-role override for `RemediationAgent`: `local`, `llm`, or `autobot` (`AutoBotRemediationAgent` Blue-Cell sidecar). |
+| `WATTLE_DECEPTICON_ENDPOINT` | `http://127.0.0.1:8091/api/v1/repro` | HTTP or MCP Streamable-HTTP endpoint for a BitterSecurity/Decepticon Red-Cell sidecar. |
+| `WATTLE_DECEPTICON_PROTOCOL` | `http` | Sidecar transport protocol for Decepticon: `http` (JSON POST) or `mcp` (JSON-RPC 2.0 `tools/call` against `decepticon mcp serve`). |
+| `WATTLE_DECEPTICON_API_KEY` | *(unset)* | Optional Bearer token sent to `WATTLE_DECEPTICON_ENDPOINT` (never logged). |
+| `WATTLE_DECEPTICON_TIMEOUT_S` | `120.0` | Execution timeout (seconds) for Decepticon Stage 1 exploit synthesis & `repro.sh` distillation. |
+| `WATTLE_AUTOBOT_ENDPOINT` | `http://127.0.0.1:8092/api/v1/blue` | HTTP or MCP Streamable-HTTP endpoint for a BitterSecurity/AutoBot Blue-Cell sidecar. |
+| `WATTLE_AUTOBOT_PROTOCOL` | `http` | Sidecar transport protocol for AutoBot: `http` or `mcp` (JSON-RPC 2.0 `tools/call`). |
+| `WATTLE_AUTOBOT_API_KEY` | *(unset)* | Optional Bearer token sent to `WATTLE_AUTOBOT_ENDPOINT` (never logged). |
+| `WATTLE_AUTOBOT_TIMEOUT_S` | `60.0` | Execution timeout (seconds) for AutoBot defense & remediation synthesis. |
+| `WATTLE_PURPLE_TEAM_MAX_BYPASS_ROUNDS` | `0` | Bounded adversarial WAF/control bypass hardening rounds (`0` disabled, `1–5` enabled) inside `MitigationSynthesisWorkflow` before shadow deployment and HITL sign-off. |
 | `WATTLE_LLM_ENDPOINT` | `https://api.openai.com/v1/chat/completions` | OpenAI-compatible Chat Completions endpoint (OpenAI, Gemini compat, LiteLLM/OpenRouter, Ollama/vLLM). |
 | `WATTLE_LLM_MODEL` | `gpt-4.1-mini` | Model identifier used by typed LLM agents. |
 | `WATTLE_LLM_API_KEY` | *(unset)* | Bearer API key for `WATTLE_LLM_ENDPOINT`. |

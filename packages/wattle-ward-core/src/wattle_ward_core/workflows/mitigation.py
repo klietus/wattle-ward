@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from wattle_ward_core.domain.enums import (
     EdgeType,
@@ -10,6 +10,7 @@ from wattle_ward_core.domain.enums import (
     LowerEnvValidationStatus,
     MutatorPrincipal,
     ReproStatus,
+    ValidationStatus,
 )
 from wattle_ward_core.domain.errors import (
     NodeNotFoundError,
@@ -21,13 +22,19 @@ from wattle_ward_core.domain.nodes.oracle import OracleNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
 from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.verification import (
+    BypassCheckRound,
     EvidenceBundle,
     OracleSpec,
     ReplayResult,
     ShadowTelemetryDigest,
 )
 from wattle_ward_core.ports.artifacts import ArtifactStore
-from wattle_ward_core.ports.execution import DefenseAgent, SandboxRunner, TrafficReplayEngine
+from wattle_ward_core.ports.execution import (
+    DefenseAgent,
+    SandboxRunner,
+    SynthesisAgent,
+    TrafficReplayEngine,
+)
 from wattle_ward_core.ports.security import EdgeEnforcer
 from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
@@ -44,6 +51,8 @@ class MitigationOutcome:
     control: ControlNode
     replay_result: ReplayResult
     evidence_bundle: EvidenceBundle | None = None
+    bypass_rounds: list[BypassCheckRound] = field(default_factory=list)
+    extra_oracle_ids: list[str] = field(default_factory=list)
 
 
 class MitigationSynthesisWorkflow:
@@ -61,6 +70,8 @@ class MitigationSynthesisWorkflow:
         oracle_evaluator: DeterministicOracleEvaluator | None = None,
         environment_resolver: EnvironmentTargetResolver | None = None,
         telemetry: TelemetryProvider | None = None,
+        adversarial_agent: SynthesisAgent | None = None,
+        max_bypass_rounds: int = 0,
     ) -> None:
         self._graph = graph_service
         self._artifacts = artifacts
@@ -71,6 +82,35 @@ class MitigationSynthesisWorkflow:
         self._evaluator = oracle_evaluator or DeterministicOracleEvaluator()
         self._env_resolver = environment_resolver or EnvironmentTargetResolver(graph_service)
         self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
+        self._adversarial_agent = adversarial_agent
+        self._max_bypass_rounds = max(0, max_bypass_rounds)
+
+    async def _validate_controls_in_lower_env(
+        self,
+        *,
+        snapshot_id: str,
+        mitigation_artifact: str,
+        corpus_checks: list[tuple[OracleSpec, str]],
+    ) -> tuple[bool, bool, int]:
+        """Run all known repro scripts + regression suite against a mitigated staging sandbox."""
+        handle = await self._runner.provision(
+            snapshot_id,
+            controls=[mitigation_artifact],
+            network_isolated=True,
+        )
+        try:
+            any_exploit_matched = False
+            for spec, script in corpus_checks:
+                repro_exec = await self._runner.exec_script(handle, script)
+                repro_val = self._evaluator.evaluate(spec, repro_exec)
+                if repro_val.oracle_matched:
+                    any_exploit_matched = True
+                    break
+            reg_exec = await self._runner.run_regression_suite(handle)
+        finally:
+            await self._runner.destroy(handle)
+        passed = (not any_exploit_matched) and (reg_exec.exit_code == 0)
+        return passed, any_exploit_matched, reg_exec.exit_code
 
     async def synthesize_and_shadow(
         self,
@@ -112,28 +152,154 @@ class MitigationSynthesisWorkflow:
 
         # Lower-environment validation: repro must FAIL (blocked) + regression suite must PASS
         snapshot_id, _resolved_env = await self._env_resolver.resolve_snapshot_or_target(vuln)
-        handle = await self._runner.provision(
-            snapshot_id,
-            controls=[proposal.mitigation_artifact],
-            network_isolated=True,
+        base_spec = OracleSpec(
+            assertion_type=oracle.assertion_type,
+            expected_value=oracle.expected_value,
         )
-        try:
-            spec = OracleSpec(
-                assertion_type=oracle.assertion_type,
-                expected_value=oracle.expected_value,
-            )
-            repro_exec = await self._runner.exec_script(handle, repro_script)
-            repro_val = self._evaluator.evaluate(spec, repro_exec)
-            reg_exec = await self._runner.run_regression_suite(handle)
-        finally:
-            await self._runner.destroy(handle)
-
-        lower_env_passed = (not repro_val.oracle_matched) and (reg_exec.exit_code == 0)
+        corpus_checks: list[tuple[OracleSpec, str]] = [(base_spec, repro_script)]
+        (
+            lower_env_passed,
+            exploit_still_matched,
+            reg_rc,
+        ) = await self._validate_controls_in_lower_env(
+            snapshot_id=snapshot_id,
+            mitigation_artifact=proposal.mitigation_artifact,
+            corpus_checks=corpus_checks,
+        )
         if not lower_env_passed:
             raise WattleWardError(
                 f"Lower-environment validation failed for '{vuln_id}': "
-                f"exploit_still_matched={repro_val.oracle_matched}, regression_rc={reg_exec.exit_code}"
+                f"exploit_still_matched={exploit_still_matched}, regression_rc={reg_rc}"
             )
+
+        # Optional bounded Purple-Team bypass hardening loop (e.g., Decepticon Red Cell vs AutoBot Blue Cell)
+        bypass_rounds: list[BypassCheckRound] = []
+        extra_oracle_ids: list[str] = []
+        if self._adversarial_agent is not None and self._max_bypass_rounds > 0:
+            for round_num in range(1, self._max_bypass_rounds + 1):
+                probe_handle = await self._runner.provision(
+                    snapshot_id,
+                    controls=[proposal.mitigation_artifact],
+                    network_isolated=True,
+                )
+                try:
+                    bypass_report = await self._adversarial_agent.synthesize_reproduction(
+                        vuln, probe_handle, self._runner
+                    )
+                finally:
+                    await self._runner.destroy(probe_handle)
+
+                # Stage 2 virgin cold-boot confirmation of the claimed bypass
+                confirm_handle = await self._runner.provision(
+                    snapshot_id,
+                    controls=[proposal.mitigation_artifact],
+                    network_isolated=True,
+                )
+                try:
+                    bypass_exec = await self._runner.exec_script(
+                        confirm_handle, bypass_report.repro_script
+                    )
+                    bypass_val = self._evaluator.evaluate(bypass_report.oracle_spec, bypass_exec)
+                finally:
+                    await self._runner.destroy(confirm_handle)
+
+                if not bypass_val.oracle_matched:
+                    bypass_rounds.append(
+                        BypassCheckRound(
+                            round_number=round_num,
+                            bypass_found=False,
+                            notes="Mitigation resisted adversarial bypass attempt on virgin sandbox.",
+                        )
+                    )
+                    break
+
+                # Confirmed bypass -> register as permanent OracleNode in Canonical Security Corpus
+                bypass_repro_ref = await self._artifacts.put_bytes(
+                    bypass_report.repro_script.encode("utf-8")
+                )
+                bypass_trace_ref = await self._artifacts.put_bytes(
+                    bypass_report.execution_trace.encode("utf-8")
+                )
+                bypass_oracle_id = f"oracle:{vuln.node_id}:bypass-r{round_num}-{bypass_repro_ref.split(':', 1)[1][:8]}"
+                bypass_oracle = OracleNode(
+                    node_id=bypass_oracle_id,
+                    vulnerability_id=vuln.node_id,
+                    service_id=vuln.affected_service,
+                    assertion_type=bypass_report.oracle_spec.assertion_type,
+                    expected_value=bypass_report.oracle_spec.expected_value,
+                    repro_script_ref=bypass_repro_ref,
+                    oracle_spec_hash=bypass_report.oracle_spec.spec_hash(),
+                    last_validation_status=ValidationStatus.PASS,
+                    last_trace_ref=bypass_trace_ref,
+                    regression_test_registered=True,
+                )
+                saved_bypass_oracle, _ = await self._graph.commit_node(
+                    bypass_oracle, mutator=MutatorPrincipal.ORACLE_RUNNER
+                )
+                await self._graph.commit_edge(
+                    edge_type=EdgeType.VERIFIED_BY,
+                    source_id=vuln.node_id,
+                    target_id=saved_bypass_oracle.node_id,
+                    mutator=MutatorPrincipal.ORACLE_RUNNER,
+                )
+                extra_oracle_ids.append(saved_bypass_oracle.node_id)
+                corpus_checks.append((bypass_report.oracle_spec, bypass_report.repro_script))
+
+                # Feed confirmed bypass back to DefenseAgent (Blue Cell) to harden the control
+                hardened_trace = (
+                    f"{trace_data}\n[BYPASS_ROUND_{round_num}]\n"
+                    f"previous_mitigation:\n{proposal.mitigation_artifact}\n"
+                    f"bypass_repro:\n{bypass_report.repro_script}\n"
+                    f"bypass_stdout:\n{bypass_exec.stdout}"
+                )
+                proposal = await self._defense.synthesize_mitigation(
+                    vuln, saved_bypass_oracle, bypass_report.repro_script, hardened_trace
+                )
+                mitigation_ref = await self._artifacts.put_bytes(
+                    proposal.mitigation_artifact.encode("utf-8")
+                )
+                rollback_ref = await self._artifacts.put_bytes(
+                    proposal.rollback_spec.encode("utf-8")
+                )
+
+                # Hardened control MUST block original repro + every discovered bypass + pass regressions
+                (
+                    hardened_ok,
+                    hardened_matched,
+                    hardened_rc,
+                ) = await self._validate_controls_in_lower_env(
+                    snapshot_id=snapshot_id,
+                    mitigation_artifact=proposal.mitigation_artifact,
+                    corpus_checks=corpus_checks,
+                )
+                bypass_rounds.append(
+                    BypassCheckRound(
+                        round_number=round_num,
+                        bypass_found=True,
+                        bypass_oracle_id=saved_bypass_oracle.node_id,
+                        bypass_repro_ref=bypass_repro_ref,
+                        hardened_mitigation_ref=mitigation_ref,
+                        notes=(
+                            "Hardened mitigation blocked all corpus exploits."
+                            if hardened_ok
+                            else "Hardened mitigation failed lower-env corpus validation."
+                        ),
+                    )
+                )
+                if not hardened_ok:
+                    raise WattleWardError(
+                        f"Hardened mitigation failed lower-env validation in bypass round "
+                        f"{round_num} for '{vuln_id}': exploit_matched={hardened_matched}, "
+                        f"regression_rc={hardened_rc}"
+                    )
+            else:
+                # Exhausted max_bypass_rounds and the final round STILL discovered a bypass
+                if bypass_rounds and bypass_rounds[-1].bypass_found:
+                    raise WattleWardError(
+                        f"Mitigation for '{vuln_id}' still bypassable after "
+                        f"{self._max_bypass_rounds} purple-team hardening round(s); "
+                        "refusing to promote to shadow."
+                    )
 
         # Historical production traffic replay gate (<= 0.0001% FP rate)
         replay_result = await self._replay.evaluate(
@@ -209,6 +375,8 @@ class MitigationSynthesisWorkflow:
             control=saved_shadow,
             replay_result=replay_result,
             evidence_bundle=bundle,
+            bypass_rounds=bypass_rounds,
+            extra_oracle_ids=extra_oracle_ids,
         )
 
     async def compile_evidence_bundle(

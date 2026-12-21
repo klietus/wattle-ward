@@ -203,6 +203,21 @@ Wattle Ward integrates with **Cartography** (Lyft/CNCF open-source asset graph i
 
 ---
 
+## 5.6 Sidecar Red/Blue Agents: Decepticon & AutoBot (`wattle_ward_local.sidecar_agents`)
+
+Wattle Ward supports external offensive and defensive agent sidecars (such as **BitterSecurity/Decepticon** and **AutoBot**) over either **HTTP JSON** or **MCP JSON-RPC 2.0 (`tools/call`)**, while preserving strict Neuro-Symbolic Separation:
+
+- **`DecepticonSynthesisAgent` (`WATTLE_SYNTHESIS_BACKEND=decepticon`)**:
+  - Receives deterministic **`RulesOfEngagement`** generated from the resolved staging target—unconditionally rejecting production hostnames, cloud metadata IPs (`169.254.169.254`, `metadata.google.internal`), hosts outside `WATTLE_STAGING_ALLOWED_HOSTS`, and C2/lateral-movement/persistence playbooks.
+  - Distills Decepticon's output into a standalone `repro.sh` + `OracleSpec` (`ReportResultPayload`), filters prohibited offensive/C2 patterns (`sliver`, `meterpreter`, `msfvenom`, `crontab`, `/etc/shadow`), and submits it to Wattle Ward's independent **Stage 2 virgin cold-boot verification** (Decepticon can never self-confirm a vulnerability).
+- **`AutoBotDefenseAgent` (`WATTLE_DEFENSE_BACKEND=autobot`) & `AutoBotRemediationAgent` (`WATTLE_REMEDIATION_BACKEND=autobot`)**:
+  - Consume verified `OracleNode` + `repro.sh` artifacts and emit strictly schema-validated `MitigationProposal` (with mandatory `rollback_spec`) and `RemediationPatchProposal` diffs—never mutating production controls or source repositories directly.
+- **Bounded Purple-Team Bypass Hardening (`WATTLE_PURPLE_TEAM_MAX_BYPASS_ROUNDS=1..5`)**:
+  - Inside `MitigationSynthesisWorkflow`, Wattle Ward provisions a mitigated staging sandbox and challenges the candidate control with `adversarial_agent` (e.g., Decepticon).
+  - Any claimed bypass is **cold-boot confirmed** on a virgin mitigated sandbox, registered permanently as an additional `OracleNode` in the Canonical Security Corpus, and fed back to `DefenseAgent` (e.g., AutoBot) to harden the rule against all known corpus exploits before replay (`<= 0.0001%` FP), shadow deployment, and Ed25519 HITL sign-off.
+
+---
+
 ## 6. Live Readiness Matrix (17 of 17 Ports Implemented & Contract-Verified)
 
 All **17 of 17 `Protocol` ports** now have real, contract-verified implementations across `wattle-ward-local`, `wattle-ward-aws` (`boto3`), and `wattle-ward-gcp` (`google-cloud-*`):

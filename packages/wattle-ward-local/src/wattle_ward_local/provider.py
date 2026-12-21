@@ -67,6 +67,12 @@ from wattle_ward_local.mock_agents import (
 )
 from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
 from wattle_ward_local.saas_sandbox import SaaSStagingSandboxConfig, SaaSStagingSandboxRunner
+from wattle_ward_local.sidecar_agents import (
+    AutoBotDefenseAgent,
+    AutoBotRemediationAgent,
+    DecepticonSynthesisAgent,
+    SidecarAgentConfig,
+)
 from wattle_ward_local.sqlite_fact_queue import SQLiteFIFOFactQueue
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
@@ -268,18 +274,66 @@ class LocalAdapterProvider:
             return JevHTTPDecisionModel(jev_cfg)
         return DeterministicRuleDecisionModel()
 
+    def _build_decepticon_config(self, config: dict[str, Any]) -> SidecarAgentConfig:
+        raw_hosts = config.get("staging_allowed_hosts") or ()
+        allowed_hosts = (
+            [h.strip() for h in raw_hosts.split(",") if h.strip()]
+            if isinstance(raw_hosts, str)
+            else [str(h).strip() for h in raw_hosts if str(h).strip()]
+        )
+        proto = str(config.get("decepticon_protocol", "http")).lower()
+        return SidecarAgentConfig(
+            endpoint_url=str(
+                config.get("decepticon_endpoint", "http://127.0.0.1:8091/api/v1/repro")
+            ),
+            protocol="mcp" if proto == "mcp" else "http",
+            tool_name="synthesize_repro",
+            api_key=config.get("decepticon_api_key"),
+            timeout_s=float(config.get("decepticon_timeout_s", 120.0)),
+            allowed_hosts=allowed_hosts,
+        )
+
+    def _build_autobot_config(
+        self, config: dict[str, Any], *, tool_name: str
+    ) -> SidecarAgentConfig:
+        proto = str(config.get("autobot_protocol", "http")).lower()
+        return SidecarAgentConfig(
+            endpoint_url=str(config.get("autobot_endpoint", "http://127.0.0.1:8092/api/v1/blue")),
+            protocol="mcp" if proto == "mcp" else "http",
+            tool_name=tool_name,
+            api_key=config.get("autobot_api_key"),
+            timeout_s=float(config.get("autobot_timeout_s", 60.0)),
+        )
+
     def build_synthesis_agent(self, config: dict[str, Any]) -> SynthesisAgent:
-        if str(config.get("agent_backend", "local")).lower() == "llm":
+        backend = str(
+            config.get("synthesis_backend") or config.get("agent_backend", "local")
+        ).lower()
+        if backend == "decepticon":
+            return DecepticonSynthesisAgent(self._build_decepticon_config(config))
+        if backend == "llm":
             return LLMSynthesisAgent(self._build_llm_client(config))
         return DeterministicSynthesisAgent()
 
     def build_defense_agent(self, config: dict[str, Any]) -> DefenseAgent:
-        if str(config.get("agent_backend", "local")).lower() == "llm":
+        backend = str(config.get("defense_backend") or config.get("agent_backend", "local")).lower()
+        if backend == "autobot":
+            return AutoBotDefenseAgent(
+                self._build_autobot_config(config, tool_name="synthesize_mitigation")
+            )
+        if backend == "llm":
             return LLMDefenseAgent(self._build_llm_client(config))
         return DeterministicDefenseAgent()
 
     def build_remediation_agent(self, config: dict[str, Any]) -> RemediationAgent:
-        if str(config.get("agent_backend", "local")).lower() == "llm":
+        backend = str(
+            config.get("remediation_backend") or config.get("agent_backend", "local")
+        ).lower()
+        if backend == "autobot":
+            return AutoBotRemediationAgent(
+                self._build_autobot_config(config, tool_name="synthesize_patch")
+            )
+        if backend == "llm":
             return LLMRemediationAgent(self._build_llm_client(config))
         return DeterministicRemediationAgent()
 

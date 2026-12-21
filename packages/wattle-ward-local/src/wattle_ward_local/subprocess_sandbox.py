@@ -73,6 +73,7 @@ class SubprocessSandboxRunner:
             "WATTLE_SNAPSHOT_ID": handle.snapshot_id,
             "WATTLE_NETWORK_ISOLATED": "1" if handle.network_isolated else "0",
             "WATTLE_BOUND_CONTROLS": "1" if len(handle.bound_controls) > 0 else "0",
+            "WATTLE_BOUND_CONTROLS_SPEC": "\n".join(handle.bound_controls)[:4096],
             "WATTLE_PATCHED": "1" if handle.metadata.get("patched") else "0",
         }
 
