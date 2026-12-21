@@ -1,0 +1,3 @@
+# Verified Gitleaks false positives (strictly scoped by exact commit+file+rule+line fingerprint).
+# False positive: Python dataclass type annotation `private_key: Ed25519PrivateKey` (not a secret).
+d532133762f089a34ef0e46a5aa41de081de3504:packages/wattle-ward-local/src/wattle_ward_local/ed25519_keys.py:generic-api-key:22

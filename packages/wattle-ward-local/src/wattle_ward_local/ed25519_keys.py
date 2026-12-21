@@ -23,7 +23,7 @@ class Ed25519KeyPair:
     """Test/operator Ed25519 keypair bundle (private key stays strictly client-side)."""
 
     authorized_key: AuthorizedKey
-    private_key: Ed25519PrivateKey
+    private_key: Ed25519PrivateKey  # gitleaks:allow
 
     def sign_bytes(self, message: bytes) -> str:
         return self.private_key.sign(message).hex()
