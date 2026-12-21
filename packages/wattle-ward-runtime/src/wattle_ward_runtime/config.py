@@ -53,6 +53,13 @@ class WattleWardSettings(BaseSettings):
     k8s_namespaces: str = ""
     k8s_poll_interval_s: float = Field(default=60.0, ge=1.0, le=86400.0)
     repo_poll_interval_s: float = Field(default=300.0, ge=1.0, le=86400.0)
+    cartography_neo4j_url: str | None = None
+    cartography_neo4j_database: str = "neo4j"
+    cartography_neo4j_user: str | None = None
+    cartography_neo4j_password: str | None = None
+    cartography_neo4j_token: str | None = None
+    cartography_poll_interval_s: float = Field(default=120.0, ge=1.0, le=86400.0)
+    cartography_timeout_s: float = Field(default=10.0, ge=0.5, le=120.0)
 
     # Calibrated Decision Model (local | jev via TypeSafe AI System One API)
     decision_model_provider: str = "local"
@@ -166,6 +173,13 @@ class WattleWardSettings(BaseSettings):
             "k8s_namespaces": self.k8s_namespace_list(),
             "k8s_poll_interval_s": self.k8s_poll_interval_s,
             "repo_poll_interval_s": self.repo_poll_interval_s,
+            "cartography_neo4j_url": self.cartography_neo4j_url,
+            "cartography_neo4j_database": self.cartography_neo4j_database,
+            "cartography_neo4j_user": self.cartography_neo4j_user,
+            "cartography_neo4j_password": self.cartography_neo4j_password,
+            "cartography_neo4j_token": self.cartography_neo4j_token,
+            "cartography_poll_interval_s": self.cartography_poll_interval_s,
+            "cartography_timeout_s": self.cartography_timeout_s,
         }
 
     def k8s_namespace_list(self) -> list[str]:

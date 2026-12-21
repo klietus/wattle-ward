@@ -26,6 +26,11 @@ from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 from wattle_ward_core.watchers.repo_poller import OutOfBandRepoWatcher
 
+from wattle_ward_local.cartography_adapter import (
+    CartographyConfig,
+    CartographyEnrichmentProvider,
+    CartographyPollingWatcher,
+)
 from wattle_ward_local.code_reachability import (
     CodeReachabilityEnrichmentProvider,
     LocalFilesystemRepoInspector,
@@ -129,6 +134,17 @@ class LocalAdapterProvider:
     def build_scheduler_lease_store(self, config: dict[str, Any]) -> SchedulerLeaseStore:
         return SQLiteSchedulerLeaseStore(self._get_shared_db(config))
 
+    def _build_cartography_config(self, config: dict[str, Any]) -> CartographyConfig:
+        return CartographyConfig(
+            neo4j_url=str(config.get("cartography_neo4j_url") or ""),
+            database=str(config.get("cartography_neo4j_database") or "neo4j"),
+            username=config.get("cartography_neo4j_user"),
+            password=config.get("cartography_neo4j_password"),
+            bearer_token=config.get("cartography_neo4j_token"),
+            timeout_s=float(config.get("cartography_timeout_s", 10.0)),
+            poll_interval_seconds=float(config.get("cartography_poll_interval_s", 120.0)),
+        )
+
     def build_polling_watchers(
         self,
         config: dict[str, Any],
@@ -155,6 +171,9 @@ class LocalAdapterProvider:
                     )
                 )
             )
+
+        if config.get("cartography_neo4j_url"):
+            watchers.append(CartographyPollingWatcher(self._build_cartography_config(config)))
 
         inspector = repo_inspector or self.build_repo_inspector(config)
         raw_roots = config.get("repo_roots") or []
@@ -313,6 +332,8 @@ class LocalAdapterProvider:
             )
         if name == "llm_cve_research":
             return LLMCVEResearchProvider(self._build_llm_client(config))
+        if name == "cartography_cloud_context":
+            return CartographyEnrichmentProvider(self._build_cartography_config(config))
         return None
 
     def build_default_enrichment_providers(

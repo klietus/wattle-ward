@@ -23,6 +23,7 @@ osv_live = "wattle_ward_local.osv_enrichment:OSVLiveEnrichmentProvider"
 code_reachability = "wattle_ward_local.code_reachability:CodeReachabilityEnrichmentProvider"
 graph_context = "wattle_ward_local.enrichment_providers:GraphContextEnrichmentProvider"
 llm_cve_research = "wattle_ward_local.llm_agents:LLMCVEResearchProvider"
+cartography_cloud_context = "wattle_ward_local.cartography_adapter:CartographyEnrichmentProvider"
 
 [project.entry-points."wattle_ward.metrics_providers"]
 local = "wattle_ward_local.telemetry:InMemoryMetricsProvider"

@@ -557,6 +557,44 @@ def create_app(
             "rollbacks_triggered": [r.model_dump(mode="json") for r in outcome.rollback_receipts],
         }
 
+    # Zero-touch Cartography sync snapshot push -> FactQueue (keeps Neo4j strictly read-only)
+    @app.post("/webhooks/cartography")
+    async def webhook_cartography(request: Request) -> dict[str, Any]:
+        raw_body = await request.body()
+        sig = request.headers.get("X-Wattle-Signature-256")
+        try:
+            verify_webhook_signature(
+                env=active_container.settings.env,
+                secret=active_container.settings.webhook_secret,
+                raw_body=raw_body,
+                signature_header=sig,
+            )
+        except WebhookSignatureError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=400, detail="Cartography snapshot must be a JSON object"
+            )
+
+        delivery_id = request.headers.get("X-Wattle-Delivery-Id") or str(uuid6.uuid7())
+        receipts = await active_container.cartography_watcher.ingest_snapshot(
+            payload, delivery_id=delivery_id
+        )
+        return {
+            "enqueued_count": len(receipts),
+            "enqueued": [
+                {
+                    "fact_id": r.fact_id,
+                    "sequence_number": r.sequence_number,
+                    "ordering_key": r.ordering_key,
+                    "deduplicated": r.deduplicated,
+                }
+                for r in receipts
+            ],
+        }
+
     @app.get("/scheduler/status")
     async def scheduler_status() -> dict[str, Any]:
         return await active_container.worker_coordinator.get_status()

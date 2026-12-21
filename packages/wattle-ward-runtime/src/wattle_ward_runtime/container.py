@@ -54,6 +54,7 @@ from wattle_ward_core.services.inheritance import PRContextInheritanceService
 from wattle_ward_core.services.intake import VulnerabilityIntakeService
 from wattle_ward_core.services.lineage import LineageService
 from wattle_ward_core.services.scoring import BlastRadiusScorer
+from wattle_ward_core.watchers.cartography import CartographySnapshotWatcher
 from wattle_ward_core.watchers.deployment_infra import DeploymentInfraWatcher
 from wattle_ward_core.watchers.docs_as_code import DocsAsCodeWatcher
 from wattle_ward_core.watchers.edge_telemetry import EdgeTelemetryAlertWatcher
@@ -359,6 +360,10 @@ class WattleWardContainer:
         self.edge_telemetry_watcher = EdgeTelemetryAlertWatcher(
             fact_queue=self.fact_queue,
             circuit_breaker=self.circuit_breaker,
+            telemetry=self.telemetry,
+        )
+        self.cartography_watcher = CartographySnapshotWatcher(
+            fact_queue=self.fact_queue,
             telemetry=self.telemetry,
         )
         self.polling_watchers: list[PollingWatcher] = self.registry.build_polling_watchers(

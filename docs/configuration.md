@@ -48,6 +48,13 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_K8S_NAMESPACES` | *(all non-system)* | Optional comma-separated Kubernetes namespace allowlist |
 | `WATTLE_K8S_POLL_INTERVAL_S` | `60.0` | Polling cadence (seconds) for the leased singleton K8s topology watcher |
 | `WATTLE_REPO_POLL_INTERVAL_S` | `300.0` | Polling cadence (seconds) for the leased singleton out-of-band `CODEOWNERS`/OpenAPI/advisory repo poller |
+| `WATTLE_CARTOGRAPHY_NEO4J_URL` | *(unset)* | Read-only Neo4j HTTP URL (e.g. `https://neo4j.internal:7474`) enabling `CartographyPollingWatcher` (`poll:cartography_topology`) and `cartography_cloud_context` enrichment |
+| `WATTLE_CARTOGRAPHY_NEO4J_DATABASE` | `neo4j` | Target Neo4j database hosting Cartography's asset graph (strictly read-only; never mutated by Wattle Ward) |
+| `WATTLE_CARTOGRAPHY_NEO4J_USER` | *(unset)* | Read-only Neo4j username for HTTP Basic auth (paired with `WATTLE_CARTOGRAPHY_NEO4J_PASSWORD`) |
+| `WATTLE_CARTOGRAPHY_NEO4J_PASSWORD` | *(unset)* | Read-only Neo4j password (never logged or committed) |
+| `WATTLE_CARTOGRAPHY_NEO4J_TOKEN` | *(unset)* | Optional Bearer token for Neo4j / proxy authentication (takes precedence over Basic auth when set) |
+| `WATTLE_CARTOGRAPHY_POLL_INTERVAL_S` | `120.0` | Incremental polling cadence (seconds) for the leased singleton `CartographyPollingWatcher` |
+| `WATTLE_CARTOGRAPHY_TIMEOUT_S` | `10.0` | HTTP query timeout (seconds) for read-only Cartography Cypher queries |
 
 ---
 

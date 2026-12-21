@@ -183,6 +183,26 @@ All core services, calibrated feed gates, workflows, governance engines, HTTP en
 
 ---
 
+## 5.5 External Asset Graph Integration: Cartography (Neo4j)
+
+Wattle Ward integrates with **Cartography** (Lyft/CNCF open-source asset graph in Neo4j) **strictly as an upstream read-only discovery source**—never sharing Neo4j as a mutable backing store, so Cartography's periodic cleanup jobs can never interfere with Wattle Ward's `MutationPolicy`, `OracleNode`s, `ControlNode`s, or `<100ms` rollback specs.
+
+1. **`CartographyPollingWatcher` → `FactQueue` (`wattle_ward_local.cartography_adapter`)**:
+   - Enabled automatically when `WATTLE_CARTOGRAPHY_NEO4J_URL` is set, registered under `DistributedWorkerCoordinator` as a fenced-lease singleton (`poll:cartography_topology`).
+   - Uses incremental read-only Cypher queries (`WHERE coalesce(n.lastupdated, 0) > $since_update_tag`) over Neo4j's HTTP Transactional Cypher API (`/db/{database}/tx/commit`, zero extra SDK dependencies) and normalizes rows via pure-Python `wattle_ward_core.watchers.cartography`:
+     - `AWSAccount` / `GCPProject` / `KubernetesCluster` / `KubernetesNamespace` → `ENVIRONMENT_OBSERVED` (`repro_target_eligible` forced `False` for production)
+     - `GitHubRepository` / `ECSService` / `KubernetesDeployment` / `GCPCloudRunService` → `SERVICE_OBSERVED` + `DEPLOYMENT_OBSERVED`
+     - `LoadBalancerV2` / `APIGatewayRestAPI` / `KubernetesIngress` / `GCPForwardingRule` (`exposed_internet=true`) → `ENDPOINT_OBSERVED` (`ingress="internet_facing"`, firing default Rule #9 automatically)
+     - `GitHubTeam` / `OktaGroup` repo ownership → `SERVICE_OBSERVED` (`partial_update=True`)
+     - `CVE` / image findings → `VULNERABILITY_OBSERVED`
+   - For push-based post-sync pipelines, `POST /webhooks/cartography` (HMAC-SHA256 verified) accepts a Cartography snapshot JSON via `CartographySnapshotWatcher` and enqueues all normalized facts onto `FactQueue`.
+2. **`CartographyEnrichmentProvider` (`cartography_cloud_context`)**:
+   - Registered under `[project.entry-points."wattle_ward.enrichment_providers"]` and contract-verified against `EnrichmentProviderContractSuite`.
+   - Enable by adding `cartography_cloud_context` to `WATTLE_ENRICHMENT_PROVIDERS` alongside `cve_research,code_reachability,graph_context`.
+   - Runs a targeted read-only Cypher blast-radius query per finding to detect internet-exposed endpoints (`LoadBalancerV2`/`APIGatewayRestAPI`/`KubernetesIngress`) and IAM-reachable sensitive cloud data stores (`S3Bucket`/`GCSBucket`/`RDSInstance`/`SecretsManagerSecret`), emitting CAS-stored `EvidenceSourceRef` snapshots and Stage 1 `ReproHypothesis` hints.
+
+---
+
 ## 6. Live Readiness Matrix (17 of 17 Ports Implemented & Contract-Verified)
 
 All **17 of 17 `Protocol` ports** now have real, contract-verified implementations across `wattle-ward-local`, `wattle-ward-aws` (`boto3`), and `wattle-ward-gcp` (`google-cloud-*`):

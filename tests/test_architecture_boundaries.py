@@ -91,7 +91,14 @@ def test_all_watchers_route_strictly_through_fact_queue() -> None:
     local_k8s_watcher = (
         PACKAGES / "wattle-ward-local" / "src" / "wattle_ward_local" / "k8s_watcher.py"
     )
-    watcher_files = [*sorted(watchers_dir.rglob("*.py")), local_k8s_watcher]
+    local_cartography_adapter = (
+        PACKAGES / "wattle-ward-local" / "src" / "wattle_ward_local" / "cartography_adapter.py"
+    )
+    watcher_files = [
+        *sorted(watchers_dir.rglob("*.py")),
+        local_k8s_watcher,
+        local_cartography_adapter,
+    ]
 
     forbidden_modules = (
         "wattle_ward_core.services.graph_service",
