@@ -193,7 +193,7 @@ async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> 
         full_tools = {t.name for t in await full_mcp.list_tools()}
 
         assert len(ro_tools) == 15
-        assert len(full_tools) == 26
+        assert len(full_tools) == 27
         assert "check_dependency_reachability" in ro_tools
         assert "get_telemetry_snapshot" in ro_tools
         assert "list_application_environments" in ro_tools

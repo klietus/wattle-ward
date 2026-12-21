@@ -131,12 +131,16 @@ class WattleWardSettings(BaseSettings):
     # Reactive bus & governance settings
     max_hops: int = 8
     hitl_token_ttl_seconds: int = 3600
+    authorized_keys_path: str | None = None
     enable_reactive_workflows: bool = True
+    serve_background_loops: bool = True
+    serve_background_interval_s: float = Field(default=5.0, ge=0.1, le=300.0)
 
     def to_adapter_config(self) -> dict[str, Any]:
         return {
             "data_dir": self.data_dir,
             "rules_dir": self.rules_dir,
+            "authorized_keys_path": self.authorized_keys_path,
             "max_hops": self.max_hops,
             "decision_model_backend": self.decision_model_backend,
             "jev_endpoint": self.jev_endpoint,

@@ -74,9 +74,8 @@ class NakedReproGateWorkflow:
         ) + await self._graph.graph.get_edges(source_id=pr.node_id, edge_type=EdgeType.CLOSES)
 
         outcomes: list[NakedReproOutcome] = []
-        image_ref = (
-            candidate_image_digest or pr.candidate_image_digest or f"patched:{pr.commit_sha}"
-        )
+        # Never synthesize a fake "patched:" tag when candidate_image_digest is absent (fail closed!)
+        image_ref = candidate_image_digest or pr.candidate_image_digest or f"commit:{pr.commit_sha}"
 
         for edge in remediate_edges:
             outcome = await self._evaluate_single_vulnerability(
@@ -106,10 +105,13 @@ class NakedReproGateWorkflow:
         )
         if not verified_edges:
             return None
-        raw_o = await self._graph.require_node(verified_edges[0].target_id)
-        if not isinstance(raw_o, OracleNode):
+        linked_oracles: list[OracleNode] = []
+        for v_edge in verified_edges:
+            raw_o = await self._graph.get_node(v_edge.target_id)
+            if isinstance(raw_o, OracleNode):
+                linked_oracles.append(raw_o)
+        if not linked_oracles:
             return None
-        oracle = raw_o
 
         # Step 1: Queue all linked enforced ControlNodes for retirement
         mit_edges = await self._graph.graph.get_edges(
@@ -130,34 +132,44 @@ class NakedReproGateWorkflow:
                 elif raw_c.enforcement_state == EnforcementState.QUEUED_FOR_RETIREMENT:
                     queued_controls.append(raw_c)
 
-        # Step 2: Boot clean Stage 2 sandbox NAKED (controls=[]) and execute original repro.sh
-        repro_script = (await self._artifacts.get_bytes(oracle.repro_script_ref)).decode("utf-8")
-        spec = OracleSpec(
-            assertion_type=oracle.assertion_type,
-            expected_value=oracle.expected_value,
-        )
+        # Step 2: Boot fresh isolated Stage 2 sandbox NAKED (controls=[]) per linked oracle
+        validations: list[tuple[OracleNode, ReportValidationPayload]] = []
+        for linked_o in linked_oracles:
+            repro_script = (await self._artifacts.get_bytes(linked_o.repro_script_ref)).decode(
+                "utf-8"
+            )
+            spec = OracleSpec(
+                assertion_type=linked_o.assertion_type,
+                expected_value=linked_o.expected_value,
+            )
+            handle = await self._runner.provision(
+                candidate_image,
+                controls=[],  # Explicitly NAKED: zero WAF/eBPF filters bound
+                network_isolated=True,
+            )
+            try:
+                exec_res = await self._runner.exec_script(handle, repro_script)
+                val = self._evaluator.evaluate(spec, exec_res)
+            finally:
+                await self._runner.destroy(handle)
+            validations.append((linked_o, val))
 
-        handle = await self._runner.provision(
-            candidate_image,
-            controls=[],  # Explicitly NAKED: zero WAF/eBPF filters bound
-            network_isolated=True,
-        )
-        try:
-            exec_res = await self._runner.exec_script(handle, repro_script)
-            validation = self._evaluator.evaluate(spec, exec_res)
-        finally:
-            await self._runner.destroy(handle)
+        # Surface first failing (still exploitable) validation, or the primary oracle's validation
+        validation = next((v for _, v in validations if v.oracle_matched), validations[0][1])
+        repro_defeated = all(not v.oracle_matched for _, v in validations)
 
         trace_ref = await self._artifacts.put_json(
             {
                 "gate": "naked_repro_gate",
                 "pr_node_id": pr.node_id,
                 "candidate_image": candidate_image,
+                "oracles_checked": [o.node_id for o, _ in validations],
+                "validations": [
+                    {"oracle_id": o.node_id, **v.model_dump(mode="json")} for o, v in validations
+                ],
                 "validation": validation.model_dump(mode="json"),
             }
         )
-
-        repro_defeated = not validation.oracle_matched
         retired_ids: list[str] = []
         locked_ids: list[str] = []
         now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -201,13 +213,14 @@ class NakedReproGateWorkflow:
                 )
                 await self._graph.commit_node(resolved_v, mutator=MutatorPrincipal.NAKED_REPRO_GATE)
 
-            updated_o = oracle.model_copy(
-                update={
-                    "last_validation_status": ValidationStatus.FAIL,  # Exploit failed == fixed
-                    "last_trace_ref": trace_ref,
-                }
-            )
-            await self._graph.commit_node(updated_o, mutator=MutatorPrincipal.NAKED_REPRO_GATE)
+            for linked_o, _ in validations:
+                updated_o = linked_o.model_copy(
+                    update={
+                        "last_validation_status": ValidationStatus.FAIL,  # Exploit failed == fixed
+                        "last_trace_ref": trace_ref,
+                    }
+                )
+                await self._graph.commit_node(updated_o, mutator=MutatorPrincipal.NAKED_REPRO_GATE)
             verdict = "NAKED_REPRO_DEFEATED_STOPGAP_RETIRED"
         else:
             # Vulnerability STILL present naked: lock controls in ENFORCED & raise alert

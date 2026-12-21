@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from wattle_ward_core.domain.canonical import sha256_bytes
+from wattle_ward_core.domain.errors import WattleWardError
 from wattle_ward_core.domain.verification import ReplayResult
 
 
@@ -39,6 +40,7 @@ class HTTPTrafficReplayConfig(BaseModel):
     concurrency: int = Field(default=16, ge=1, le=256)
     mitigation_header_name: str = "X-Wattle-Candidate-Rule-Hash"
     blocked_status_codes: tuple[int, ...] = (403, 406, 429)
+    allow_default_healthz_fallback: bool = False
 
 
 def _p99(values: list[float]) -> float:
@@ -77,6 +79,8 @@ class HTTPTrafficReplayEngine:
 
     def _load_corpus(self, corpus_id: str) -> list[ReplayCorpusRequest]:
         if self._inline_corpus is not None:
+            if not self._inline_corpus:
+                raise WattleWardError(f"Inline replay corpus '{corpus_id}' is empty")
             return list(self._inline_corpus)
 
         if self._config.corpus_dir:
@@ -95,8 +99,18 @@ class HTTPTrafficReplayEngine:
                 raw: Any = json.loads(json_path.read_text(encoding="utf-8"))
                 if isinstance(raw, list) and raw:
                     return [ReplayCorpusRequest.model_validate(entry) for entry in raw]
+            raise WattleWardError(
+                f"Replay corpus '{corpus_id}' not found or empty in '{self._config.corpus_dir}'; "
+                "refusing to fail open on missing historical traffic corpus"
+            )
 
-        return [ReplayCorpusRequest(method="GET", path="/healthz", expected_status=200)]
+        if self._config.allow_default_healthz_fallback:
+            return [ReplayCorpusRequest(method="GET", path="/healthz", expected_status=200)]
+
+        raise WattleWardError(
+            f"No replay corpus configured for '{corpus_id}' (set corpus_dir or inline_corpus); "
+            "refusing to fail open"
+        )
 
     async def evaluate(
         self,

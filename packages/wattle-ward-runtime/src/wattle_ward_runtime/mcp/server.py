@@ -22,6 +22,7 @@ from wattle_ward_core.domain.rules import (
     RulePromotionAttestationToken,
 )
 from wattle_ward_core.domain.telemetry import MetricNames
+from wattle_ward_core.domain.verification import ShadowTelemetryDigest
 
 from wattle_ward_runtime.container import WattleWardContainer
 
@@ -398,6 +399,38 @@ def build_mcp_server(
                 return pointer.model_dump(mode="json")
 
             return await _instrument("promote_rule_pack", _run())
+
+        @mcp.tool()
+        async def compile_evidence_bundle(
+            vuln_id: str,
+            control_id: str,
+            observation_window_hours: int = 24,
+            evaluated_requests: int = 1_000_000,
+            simulated_drops: int = 0,
+            false_positive_probability: float = 0.0,
+            p99_latency_delta_ms: float = 0.05,
+        ) -> dict[str, Any]:
+            """Compile shadow telemetry into a content-addressed EvidenceBundle ready for HITL sign-off."""
+
+            async def _run() -> dict[str, Any]:
+                telemetry = ShadowTelemetryDigest(
+                    observation_window_hours=observation_window_hours,
+                    evaluated_requests=evaluated_requests,
+                    simulated_drops=simulated_drops,
+                    false_positive_probability=false_positive_probability,
+                    p99_latency_delta_ms=p99_latency_delta_ms,
+                )
+                ctrl, bundle = await container.mitigation_workflow.compile_evidence_bundle(
+                    vuln_id=vuln_id,
+                    control_id=control_id,
+                    telemetry=telemetry,
+                )
+                return {
+                    "control": ctrl.model_dump(mode="json"),
+                    "evidence_bundle": bundle.model_dump(mode="json"),
+                }
+
+            return await _instrument("compile_evidence_bundle", _run())
 
         @mcp.tool()
         async def rollback_rule_pack(

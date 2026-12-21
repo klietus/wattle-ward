@@ -80,7 +80,11 @@ from wattle_ward_local.telemetry import (
     StatsDMetricsProvider,
     StructuredTelemetryProvider,
 )
-from wattle_ward_local.traffic_replay import HTTPTrafficReplayConfig, HTTPTrafficReplayEngine
+from wattle_ward_local.traffic_replay import (
+    HTTPTrafficReplayConfig,
+    HTTPTrafficReplayEngine,
+    ReplayCorpusRequest,
+)
 
 
 class TestLocalGraphStoreContract(GraphStoreContractSuite):
@@ -333,6 +337,7 @@ class TestHTTPTrafficReplayContract(TrafficReplayEngineContractSuite):
     def replay_engine(self) -> TrafficReplayEngine:
         return HTTPTrafficReplayEngine(
             HTTPTrafficReplayConfig(target_base_url="http://replay.local"),
+            inline_corpus=[ReplayCorpusRequest(method="GET", path="/healthz", expected_status=200)],
             transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="ok")),
         )
 

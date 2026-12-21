@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -72,6 +76,38 @@ def generate_ed25519_keypair(
         ),
         private_key=priv,
     )
+
+
+def load_authorized_keys_from_file(path: str | Path) -> list[AuthorizedKey]:
+    """Load authorized AppSec Ed25519 public keys from a JSON file (list or {'keys': [...]})."""
+    raw: Any = json.loads(Path(path).read_text(encoding="utf-8"))
+    entries = raw.get("keys", []) if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        raise ValueError(
+            f"Authorized keys file '{path}' must contain a JSON list or {{'keys': [...]}}"
+        )
+    loaded: list[AuthorizedKey] = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        if "public_key_hex" in item:
+            pub_bytes = bytes.fromhex(str(item["public_key_hex"]))
+        elif "public_key_b64" in item:
+            pub_bytes = base64.b64decode(str(item["public_key_b64"]))
+        else:
+            raise ValueError(
+                f"Authorized key entry for '{item.get('signer_identity')}' missing "
+                "'public_key_hex' or 'public_key_b64'"
+            )
+        loaded.append(
+            AuthorizedKey(
+                signer_identity=str(item["signer_identity"]),
+                key_id=str(item["key_id"]),
+                public_key_bytes=pub_bytes,
+                revoked=bool(item.get("revoked", False)),
+            )
+        )
+    return loaded
 
 
 class LocalEd25519KeyVerifier:

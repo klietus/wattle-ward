@@ -74,6 +74,11 @@ class SQLiteGateStateStore:
                 bypassed INTEGER NOT NULL DEFAULT 0,
                 model_fallback_count INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS circuit_breaker_breaches (
+                control_id TEXT PRIMARY KEY,
+                started_at TEXT NOT NULL
+            );
             """
         )
         await conn.commit()
@@ -289,6 +294,38 @@ class SQLiteGateStateStore:
             )
             for r in rows
         ]
+
+    async def get_breach_start(self, control_id: str) -> datetime | None:
+        conn = await self._db.connect()
+        async with conn.execute(
+            "SELECT started_at FROM circuit_breaker_breaches WHERE control_id = ?",
+            (control_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return datetime.fromisoformat(str(row["started_at"]))
+
+    async def set_breach_start(self, control_id: str, started_at: datetime) -> None:
+        conn = await self._db.connect()
+        ts = started_at.astimezone(UTC) if started_at.tzinfo else started_at.replace(tzinfo=UTC)
+        await conn.execute(
+            """
+            INSERT INTO circuit_breaker_breaches (control_id, started_at)
+            VALUES (?, ?)
+            ON CONFLICT(control_id) DO UPDATE SET started_at = excluded.started_at
+            """,
+            (control_id, ts.isoformat()),
+        )
+        await conn.commit()
+
+    async def clear_breach_start(self, control_id: str) -> None:
+        conn = await self._db.connect()
+        await conn.execute(
+            "DELETE FROM circuit_breaker_breaches WHERE control_id = ?",
+            (control_id,),
+        )
+        await conn.commit()
 
     async def close(self) -> None:
         await self._db.close()

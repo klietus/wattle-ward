@@ -58,30 +58,32 @@ class RegressionGateWorkflow:
         ]
 
         checks: list[OracleRegressionCheck] = []
-        handle = await self._runner.provision(
-            candidate_image_digest,
-            controls=[],  # Naked release candidate check
-            network_isolated=True,
-        )
-        try:
-            for oracle in oracles:
-                script = (await self._artifacts.get_bytes(oracle.repro_script_ref)).decode("utf-8")
+        # Provision a fresh isolated sandbox per OracleNode so crashes or side effects
+        # from one exploit script can never contaminate subsequent oracles in the corpus.
+        for oracle in oracles:
+            script = (await self._artifacts.get_bytes(oracle.repro_script_ref)).decode("utf-8")
+            handle = await self._runner.provision(
+                candidate_image_digest,
+                controls=[],  # Naked release candidate check
+                network_isolated=True,
+            )
+            try:
                 exec_res = await self._runner.exec_script(handle, script)
-                spec = OracleSpec(
-                    assertion_type=oracle.assertion_type,
-                    expected_value=oracle.expected_value,
+            finally:
+                await self._runner.destroy(handle)
+            spec = OracleSpec(
+                assertion_type=oracle.assertion_type,
+                expected_value=oracle.expected_value,
+            )
+            validation = self._evaluator.evaluate(spec, exec_res)
+            checks.append(
+                OracleRegressionCheck(
+                    oracle_node_id=oracle.node_id,
+                    vulnerability_id=oracle.vulnerability_id,
+                    repro_defeated=not validation.oracle_matched,
+                    validation=validation,
                 )
-                validation = self._evaluator.evaluate(spec, exec_res)
-                checks.append(
-                    OracleRegressionCheck(
-                        oracle_node_id=oracle.node_id,
-                        vulnerability_id=oracle.vulnerability_id,
-                        repro_defeated=not validation.oracle_matched,
-                        validation=validation,
-                    )
-                )
-        finally:
-            await self._runner.destroy(handle)
+            )
 
         passed = all(c.repro_defeated for c in checks)
         retired_control_ids: list[str] = []

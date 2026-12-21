@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -26,6 +27,7 @@ from wattle_ward_core.domain.rules import (
     RulePromotionAttestationToken,
 )
 from wattle_ward_core.domain.telemetry import MetricNames
+from wattle_ward_core.domain.verification import ShadowTelemetryDigest
 
 from wattle_ward_runtime.api.auth import verify_webhook_signature
 from wattle_ward_runtime.config import WattleWardSettings
@@ -111,6 +113,16 @@ class SOCSimulateRequest(BaseModel):
     step_delay_ms: int = 200
 
 
+class EvidenceBundleCompileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    vuln_id: str
+    observation_window_hours: int = 24
+    evaluated_requests: int = 1_000_000
+    simulated_drops: int = 0
+    false_positive_probability: float = 0.0
+    p99_latency_delta_ms: float = 0.05
+
+
 def create_app(
     *,
     settings: WattleWardSettings | None = None,
@@ -124,9 +136,28 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if managed_container:
             await active_container.start()
+        bg_task: asyncio.Task[None] | None = None
+        if managed_container and active_container.settings.serve_background_loops:
+
+            async def _serve_maintenance_loop() -> None:
+                interval = active_container.settings.serve_background_interval_s
+                while True:
+                    with contextlib.suppress(Exception):
+                        await active_container.flush_debounced_feeds()
+                        await active_container.fact_reconciler.drain_queue(
+                            consumer_id="serve-bg-reconciler"
+                        )
+                        await active_container.graph_service.replay_unpublished_events()
+                    await asyncio.sleep(interval)
+
+            bg_task = asyncio.create_task(_serve_maintenance_loop())
         try:
             yield
         finally:
+            if bg_task is not None:
+                bg_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await bg_task
             if managed_container:
                 await active_container.close()
 
@@ -305,6 +336,33 @@ def create_app(
             retire_stopgaps_on_pass=body.retire_stopgaps_on_pass,
         )
         return report.model_dump(mode="json")
+
+    @app.post("/mitigations/{control_id}/evidence-bundle")
+    async def compile_mitigation_evidence_bundle(
+        control_id: str,
+        body: EvidenceBundleCompileRequest,
+    ) -> dict[str, Any]:
+        telemetry = ShadowTelemetryDigest(
+            observation_window_hours=body.observation_window_hours,
+            evaluated_requests=body.evaluated_requests,
+            simulated_drops=body.simulated_drops,
+            false_positive_probability=body.false_positive_probability,
+            p99_latency_delta_ms=body.p99_latency_delta_ms,
+        )
+        try:
+            ctrl, bundle = await active_container.mitigation_workflow.compile_evidence_bundle(
+                vuln_id=body.vuln_id,
+                control_id=control_id,
+                telemetry=telemetry,
+            )
+        except NodeNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except WattleWardError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "control": ctrl.model_dump(mode="json"),
+            "evidence_bundle": bundle.model_dump(mode="json"),
+        }
 
     # INTENTIONALLY ZERO-AUTH: Operational Asymmetry — bypasses HMAC and feed debounce gates.
     @app.post("/emergency/rollback/{vuln_id}")

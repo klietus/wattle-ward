@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -32,6 +33,36 @@ from wattle_ward_core.ports.enrichment import EnrichmentProvider
 from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.scoring import BlastRadiusScorer
+
+_SEMVER_RE = re.compile(r"^[vV]?(\d+(?:\.\d+)*)")
+
+
+def _parse_semver_tuple(raw: str) -> tuple[int, ...] | None:
+    """Parse leading numeric semver segments (e.g. 'v1.2.5-rc1' -> (1, 2, 5))."""
+    m = _SEMVER_RE.match(raw.strip())
+    if not m:
+        return None
+    parts = [int(seg) for seg in m.group(1).split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _is_version_patched(installed: str, patched_versions: set[str]) -> bool:
+    """Return True if `installed` equals or is semver >= any known patched version."""
+    norm_installed = installed.strip().lstrip("vV")
+    if installed in patched_versions or norm_installed in {
+        p.strip().lstrip("vV") for p in patched_versions
+    }:
+        return True
+    inst_tuple = _parse_semver_tuple(installed)
+    if inst_tuple is None:
+        return False
+    for patched in patched_versions:
+        patched_tuple = _parse_semver_tuple(patched)
+        if patched_tuple is not None and inst_tuple >= patched_tuple:
+            return True
+    return False
 
 
 class EnrichmentWorkflow:
@@ -263,21 +294,29 @@ class EnrichmentWorkflow:
             if res.status == EnrichmentStatus.NOT_APPLICABLE:
                 provider_marked_na = True
 
-        # Deterministic graph cross-check: if all live deployments run a known patched version,
-        # OR code reachability proved dependency is NOT in use, mark not_applicable.
+        # Deterministic graph cross-check: if all live deployments run a known patched version
+        # (semver >= fixed version), OR code reachability proved dependency is NOT in use without
+        # any other provider proving live reachability, mark not_applicable.
         deployed_versions = {d.version_tag for d in deployments if d.version_tag}
-        if (vuln.affected_version and vuln.affected_version in patched_versions) or (
-            deployed_versions and patched_versions and deployed_versions.issubset(patched_versions)
+        if (
+            vuln.affected_version and _is_version_patched(vuln.affected_version, patched_versions)
+        ) or (
+            deployed_versions
+            and patched_versions
+            and all(_is_version_patched(dv, patched_versions) for dv in deployed_versions)
         ):
             version_is_patched = True
         else:
             version_is_patched = False
 
-        if (
-            version_is_patched
-            or provider_marked_na
-            or reachability_explicitly_unreachable
-            or reachability == ReachabilityVerdict.UNREACHABLE
+        proven_reachable = (reachability == ReachabilityVerdict.REACHABLE) or (in_use is True)
+        if version_is_patched or (
+            not proven_reachable
+            and (
+                provider_marked_na
+                or reachability_explicitly_unreachable
+                or reachability == ReachabilityVerdict.UNREACHABLE
+            )
         ):
             final_status = EnrichmentStatus.NOT_APPLICABLE
             reachability = ReachabilityVerdict.UNREACHABLE

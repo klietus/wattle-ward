@@ -45,6 +45,49 @@ class ZeroAuthRollbackEngine:
         self._anomaly_threshold = anomaly_threshold_count
         self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
+    async def rollback_all_for_vulnerability(
+        self,
+        vuln_id: str,
+        *,
+        reason: str,
+        trigger_source: str = "manual_http",
+    ) -> list[RollbackReceipt]:
+        """Resolve ALL active ControlNodes mitigating `vuln_id` and roll back every one."""
+        mit_edges = await self._graph.graph.get_edges(
+            target_id=vuln_id, edge_type=EdgeType.MITIGATES
+        )
+        active_ctrl_ids: list[str] = []
+        for edge in mit_edges:
+            ctrl = await self._graph.get_node(edge.source_id)
+            if (
+                isinstance(ctrl, ControlNode)
+                and ctrl.enforcement_state
+                in {
+                    EnforcementState.ENFORCED,
+                    EnforcementState.SHADOW,
+                    EnforcementState.QUEUED_FOR_RETIREMENT,
+                }
+                and ctrl.node_id not in active_ctrl_ids
+            ):
+                active_ctrl_ids.append(ctrl.node_id)
+
+        if not active_ctrl_ids:
+            raise NodeNotFoundError(
+                f"No active ControlNode found mitigating vulnerability '{vuln_id}'"
+            )
+
+        receipts: list[RollbackReceipt] = []
+        for ctrl_id in active_ctrl_ids:
+            receipts.append(
+                await self.rollback_control(
+                    ctrl_id,
+                    reason=reason,
+                    trigger_source=trigger_source,
+                    vulnerability_id=vuln_id,
+                )
+            )
+        return receipts
+
     async def rollback_for_vulnerability(
         self,
         vuln_id: str,
@@ -52,32 +95,13 @@ class ZeroAuthRollbackEngine:
         reason: str,
         trigger_source: str = "manual_http",
     ) -> RollbackReceipt:
-        """Resolve the active ControlNode mitigating `vuln_id` and execute immediate rollback."""
-        mit_edges = await self._graph.graph.get_edges(
-            target_id=vuln_id, edge_type=EdgeType.MITIGATES
-        )
-        target_ctrl_id: str | None = None
-        for edge in mit_edges:
-            ctrl = await self._graph.get_node(edge.source_id)
-            if isinstance(ctrl, ControlNode) and ctrl.enforcement_state in {
-                EnforcementState.ENFORCED,
-                EnforcementState.SHADOW,
-                EnforcementState.QUEUED_FOR_RETIREMENT,
-            }:
-                target_ctrl_id = ctrl.node_id
-                break
-
-        if target_ctrl_id is None:
-            raise NodeNotFoundError(
-                f"No active ControlNode found mitigating vulnerability '{vuln_id}'"
-            )
-
-        return await self.rollback_control(
-            target_ctrl_id,
+        """Roll back ALL active ControlNodes mitigating `vuln_id` and return the primary receipt."""
+        receipts = await self.rollback_all_for_vulnerability(
+            vuln_id,
             reason=reason,
             trigger_source=trigger_source,
-            vulnerability_id=vuln_id,
         )
+        return receipts[0]
 
     async def rollback_control(
         self,

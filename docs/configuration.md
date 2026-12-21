@@ -13,10 +13,13 @@ Wattle Ward uses 12-factor configuration via `WattleWardSettings` (`packages/wat
 | `WATTLE_PORT` | `8000` | Listen port for `wattle-ward serve`. |
 | `WATTLE_DATA_DIR` | `<tempdir>/wattle-ward` | Local directory for SQLite WAL DB (`wattle_ward.db`) and WORM CAS (`cas/`). Use `:memory:` for ephemeral runs/tests. |
 | `WATTLE_WEBHOOK_SECRET` | *(unset)* | Shared HMAC-SHA256 secret verifying `X-Wattle-Signature-256` / `X-Hub-Signature-256` on `/webhooks/*`. Ignored on `/emergency/rollback/{vuln_id}` (intentionally zero-auth). |
-| `WATTLE_MCP_MODE` | `readonly` | Default MCP privilege scope (`readonly` = 15 query/designer/dry-run tools, `full` = all 26 tools). Overridden by `--mode`. |
+| `WATTLE_MCP_MODE` | `readonly` | Default MCP privilege scope (`readonly` = 15 query/designer/dry-run tools, `full` = all 27 tools). Overridden by `--mode`. |
 | `WATTLE_MAX_HOPS` | `8` | Maximum reactive `EventBus` cascade hops before `LoopLimitExceededError` halts recursion. |
 | `WATTLE_HITL_TOKEN_TTL_SECONDS` | `3600` | Expiry window (seconds) for Ed25519 HITL enforcement signing challenges and tokens. |
+| `WATTLE_AUTHORIZED_KEYS_PATH` | *(unset)* | Optional path to JSON file containing authorized AppSec Ed25519 public keys (`[{"signer_identity", "key_id", "public_key_hex"|"public_key_b64"}]`) loaded automatically on startup. |
 | `WATTLE_ENABLE_REACTIVE_WORKFLOWS` | `true` | Automatically registers default reactive workflow subscriptions on startup. |
+| `WATTLE_SERVE_BACKGROUND_LOOPS` | `true` | Runs periodic debounce flushing, `FactQueue` reconciliation, and outbox replay inside `wattle-ward serve` lifespan. |
+| `WATTLE_SERVE_BACKGROUND_INTERVAL_S` | `5.0` | Poll interval (seconds) for the `wattle-ward serve` background maintenance loop. |
 
 ---
 

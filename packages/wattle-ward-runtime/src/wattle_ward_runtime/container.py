@@ -22,7 +22,10 @@ from wattle_ward_core.domain.nodes.deployment import DeploymentNode
 from wattle_ward_core.domain.rules import EffectiveWorkflowTrigger
 from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.governance.attestation import HITLAttestationGate
-from wattle_ward_core.governance.circuit_breaker import CircuitBreakerMonitor
+from wattle_ward_core.governance.circuit_breaker import (
+    CircuitBreakerMonitor,
+    CircuitBreakerStateStore,
+)
 from wattle_ward_core.governance.rollback import ZeroAuthRollbackEngine
 from wattle_ward_core.ingestion.gate import FeedDecisionGateEngine
 from wattle_ward_core.ports.artifacts import ArtifactStore
@@ -305,6 +308,11 @@ class WattleWardContainer:
         )
         self.circuit_breaker = CircuitBreakerMonitor(
             self.rollback_engine,
+            state_store=(
+                self.gate_state_store
+                if isinstance(self.gate_state_store, CircuitBreakerStateStore)
+                else None
+            ),
             telemetry=self.telemetry,
         )
 
@@ -427,6 +435,15 @@ class WattleWardContainer:
             node = await self.graph_service.get_node(target)
             if node is not None and node.node_type.value == "vulnerability":
                 await self.scorer.score_vulnerability(target)
+            elif node is not None:
+                # Traverse linked open vulnerabilities from Environment, Control, Ticket, Service, or Deployment
+                vuln_ids_to_score: set[str] = set()
+                traversal = await self.graph_service.query_blast_radius(target, depth=3)
+                for n in traversal.nodes.values():
+                    if n.node_type.value == "vulnerability":
+                        vuln_ids_to_score.add(n.node_id)
+                for vid in sorted(vuln_ids_to_score):
+                    await self.scorer.score_vulnerability(vid)
         elif wf == "pr_context_inheritance":
             await self.inheritance_service.inherit_context(
                 target, mutator=MutatorPrincipal.SYMBOLIC_RECONCILER
@@ -512,11 +529,7 @@ class WattleWardContainer:
             await self.gate_state_store.close()
             await self.ledger_store.close()
             await self.graph_store.close()
-            # Live SOC Operations Console SSE event broadcaster (always active on EventBus)
-        self.soc_hub = SOCEventHub()
-        self.soc_hub.register_bus_listeners(self)
-
-        self._started = False
+            self._started = False
 
     async def inspect_fact_queue_status(self, *, dlq_limit: int = 20) -> dict[str, Any]:
         """Return FIFO fact queue depth, recent dead letters, and recent shadow rule diffs."""

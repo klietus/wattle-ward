@@ -134,10 +134,14 @@ class MitigationSynthesisWorkflow:
         )
         if not verified_edges:
             raise NodeNotFoundError(f"No verified OracleNode linked to '{vuln_id}'")
-        raw_o = await self._graph.require_node(verified_edges[0].target_id)
-        if not isinstance(raw_o, OracleNode):
+        linked_oracles: list[OracleNode] = []
+        for v_edge in verified_edges:
+            raw_o = await self._graph.get_node(v_edge.target_id)
+            if isinstance(raw_o, OracleNode):
+                linked_oracles.append(raw_o)
+        if not linked_oracles:
             raise NodeNotFoundError(f"Oracle node '{verified_edges[0].target_id}' invalid")
-        oracle = raw_o
+        oracle = linked_oracles[0]
 
         repro_script = (await self._artifacts.get_bytes(oracle.repro_script_ref)).decode("utf-8")
         trace_data = ""
@@ -150,13 +154,22 @@ class MitigationSynthesisWorkflow:
         )
         rollback_ref = await self._artifacts.put_bytes(proposal.rollback_spec.encode("utf-8"))
 
-        # Lower-environment validation: repro must FAIL (blocked) + regression suite must PASS
+        # Lower-environment validation: ALL linked oracles must FAIL (blocked) + regression suite PASS
         snapshot_id, _resolved_env = await self._env_resolver.resolve_snapshot_or_target(vuln)
-        base_spec = OracleSpec(
-            assertion_type=oracle.assertion_type,
-            expected_value=oracle.expected_value,
-        )
-        corpus_checks: list[tuple[OracleSpec, str]] = [(base_spec, repro_script)]
+        corpus_checks: list[tuple[OracleSpec, str]] = []
+        for linked_o in linked_oracles:
+            script_text = (await self._artifacts.get_bytes(linked_o.repro_script_ref)).decode(
+                "utf-8"
+            )
+            corpus_checks.append(
+                (
+                    OracleSpec(
+                        assertion_type=linked_o.assertion_type,
+                        expected_value=linked_o.expected_value,
+                    ),
+                    script_text,
+                )
+            )
         (
             lower_env_passed,
             exploit_still_matched,

@@ -40,7 +40,10 @@ from wattle_ward_local.decision_models import (
     JevDecisionModelConfig,
     JevHTTPDecisionModel,
 )
-from wattle_ward_local.ed25519_keys import LocalEd25519KeyVerifier
+from wattle_ward_local.ed25519_keys import (
+    LocalEd25519KeyVerifier,
+    load_authorized_keys_from_file,
+)
 from wattle_ward_local.enrichment_providers import (
     DeterministicCVEResearchProvider,
     GraphContextEnrichmentProvider,
@@ -254,7 +257,12 @@ class LocalAdapterProvider:
         return SubprocessSandboxRunner(base_tmp_dir=str(tmp_dir) if tmp_dir else None)
 
     def build_key_verifier(self, config: dict[str, Any]) -> KeyVerifier:
-        return LocalEd25519KeyVerifier()
+        verifier = LocalEd25519KeyVerifier()
+        keys_path = config.get("authorized_keys_path")
+        if keys_path:
+            for key in load_authorized_keys_from_file(str(keys_path)):
+                verifier.register_key(key)
+        return verifier
 
     def build_edge_enforcer(self, config: dict[str, Any]) -> EdgeEnforcer:
         return InMemoryEdgeEnforcer()

@@ -98,6 +98,7 @@ class FactReconciler:
         self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
         self._max_attempts = max_attempts
         self._shadow_diffs: list[RulePackShadowDiff] = []
+        self._completed_dispatches: set[tuple[str, str, str]] = set()
         self._inheritance = PRContextInheritanceService(graph_service)
         self._lineage = LineageService(graph_service)
 
@@ -486,17 +487,51 @@ class FactReconciler:
                     mutator=MutatorPrincipal.POLICY_WATCHER,
                 )
         elif isinstance(p, VulnerabilityFactPayload) and existing is None:
-            vuln = VulnerabilityNode(
-                node_id=fact.subject_node_id,
-                source_type=p.source_type,
-                cve_id=p.cve_id,
-                cwe_id=p.cwe_id,
-                cwe_severity=p.cwe_severity,
-                affected_service=p.affected_service,
-                affected_package=p.affected_package,
-                affected_version=p.affected_version,
+            dedup_fp = sha256_canonical(
+                {
+                    "affected_service": p.affected_service.strip().lower(),
+                    "target_endpoint_id": "",
+                    "cve_id": (p.cve_id or "").strip().upper(),
+                    "cwe_id": (p.cwe_id or "").strip().upper(),
+                    "affected_package": (p.affected_package or "").strip().lower(),
+                }
             )
-            saved, _ = await self._graph.commit_node(vuln, mutator=MutatorPrincipal.INTAKE_AGENT)
+            matched_existing: VulnerabilityNode | None = None
+            for v_node in await self._graph.list_nodes(NodeType.VULNERABILITY):
+                if isinstance(v_node, VulnerabilityNode) and v_node.dedup_fingerprint == dedup_fp:
+                    matched_existing = v_node
+                    break
+            if matched_existing is not None:
+                saved = matched_existing
+                details["deduplicated_vulnerability_id"] = matched_existing.node_id
+            else:
+                vuln = VulnerabilityNode(
+                    node_id=fact.subject_node_id,
+                    source_type=p.source_type,
+                    cve_id=p.cve_id,
+                    cwe_id=p.cwe_id,
+                    cwe_severity=p.cwe_severity,
+                    affected_service=p.affected_service,
+                    affected_package=p.affected_package,
+                    affected_version=p.affected_version,
+                    target_snapshot_id=(
+                        f"snap:{p.affected_service}:latest" if p.affected_service else ""
+                    ),
+                    dedup_fingerprint=dedup_fp,
+                )
+                saved, _ = await self._graph.commit_node(
+                    vuln, mutator=MutatorPrincipal.INTAKE_AGENT
+                )
+                if (
+                    p.affected_service
+                    and await self._graph.get_node(p.affected_service) is not None
+                ):
+                    await self._graph.commit_edge(
+                        edge_type=EdgeType.AFFECTS,
+                        source_id=saved.node_id,
+                        target_id=p.affected_service,
+                        mutator=MutatorPrincipal.INTAKE_AGENT,
+                    )
 
         new_state = (
             saved.model_dump(mode="json", exclude=set(VOLATILE_NODE_FIELDS))
@@ -576,6 +611,33 @@ class FactReconciler:
                         )
                         if saved_node.node_id not in mutated_ids:
                             mutated_ids.append(saved_node.node_id)
+                elif action.action == RuleActionType.UPSERT_EDGE and action.edge_type is not None:
+                    for tgt in targets:
+                        if action.edge_target_field in {"subject_node_id", "fact.subject_node_id"}:
+                            edge_target_id = trig_fact.subject_node_id
+                        else:
+                            edge_target_id = (
+                                str(
+                                    trig_fact.payload.model_dump(mode="json").get(
+                                        action.edge_target_field or "", ""
+                                    )
+                                )
+                                if action.edge_target_field
+                                else ""
+                            )
+                        if not edge_target_id:
+                            continue
+                        if await self._graph.get_node(edge_target_id) is None:
+                            continue
+                        await self._graph.commit_edge(
+                            edge_type=action.edge_type,
+                            source_id=tgt.node_id,
+                            target_id=edge_target_id,
+                            mutator=MutatorPrincipal.SYMBOLIC_RECONCILER,
+                            properties=dict(action.edge_properties),
+                        )
+                        if tgt.node_id not in mutated_ids:
+                            mutated_ids.append(tgt.node_id)
                 elif action.action == RuleActionType.DISPATCH_WORKFLOW:
                     target_ids = [t.node_id for t in targets] or [trig_fact.subject_node_id]
                     for tid in target_ids:
@@ -585,9 +647,19 @@ class FactReconciler:
                             rule_id=rule_id,
                             pack_id=pack_id,
                         )
-                        workflows.append(trig)
                         if self._dispatcher is not None:
+                            sub_key = f"rule:{pack_id}:{rule_id}:{action.workflow}"
+                            dispatch_key = (tid, normalized.fact_hash, sub_key)
+                            if dispatch_key in self._completed_dispatches:
+                                continue
                             await self._dispatcher(trig)
+                            self._completed_dispatches.add(dispatch_key)
+                            await self._graph.ledger.record_workflow_dispatch(
+                                tid, normalized.fact_hash, sub_key
+                            )
+                            workflows.append(trig)
+                        else:
+                            workflows.append(trig)
 
             # Evaluate shadow packs side-by-side (strictly zero writes; errors never break live path)
             shadow_diffs: list[RulePackShadowDiff] = []
