@@ -8,16 +8,20 @@ from dataclasses import dataclass
 
 from wattle_ward_core.domain.enums import (
     EdgeType,
+    FactType,
     MutatorPrincipal,
+    NodeType,
     ReproStatus,
     ValidationStatus,
 )
+from wattle_ward_core.domain.facts import FactEnvelope, VulnerabilityFactPayload
 from wattle_ward_core.domain.nodes.oracle import OracleNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
 from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.verification import ReportResultPayload, ReportValidationPayload
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.execution import SandboxRunner, SynthesisAgent
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
 from wattle_ward_core.services.graph_service import SymbolicGraphService
@@ -50,6 +54,7 @@ class TwoStageVerificationWorkflow:
         synthesis_agent: SynthesisAgent,
         oracle_evaluator: DeterministicOracleEvaluator | None = None,
         environment_resolver: EnvironmentTargetResolver | None = None,
+        fact_queue: FactQueue | None = None,
         telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._graph = graph_service
@@ -58,6 +63,7 @@ class TwoStageVerificationWorkflow:
         self._agent = synthesis_agent
         self._evaluator = oracle_evaluator or DeterministicOracleEvaluator()
         self._env_resolver = environment_resolver or EnvironmentTargetResolver(graph_service)
+        self._fact_queue = fact_queue
         self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     async def execute(self, vuln_id: str) -> VerificationOutcome:
@@ -171,6 +177,37 @@ class TwoStageVerificationWorkflow:
         saved_vuln, _ = await self._graph.commit_node(
             updated_vuln, mutator=MutatorPrincipal.ORACLE_RUNNER
         )
+
+        if self._fact_queue is not None:
+            transition_fact = FactEnvelope(
+                fact_type=FactType.VULNERABILITY_OBSERVED,
+                source_watcher="verification_workflow",
+                external_delivery_id=f"transition:verification:{saved_vuln.node_id}:{saved_vuln.version}",
+                ordering_key=f"vuln:{saved_vuln.node_id}",
+                subject_node_id=saved_vuln.node_id,
+                subject_node_type=NodeType.VULNERABILITY,
+                payload=VulnerabilityFactPayload(
+                    source_type=saved_vuln.source_type,
+                    external_id=saved_vuln.external_id,
+                    cve_id=saved_vuln.cve_id,
+                    cwe_id=saved_vuln.cwe_id,
+                    cwe_severity=saved_vuln.cwe_severity,
+                    affected_service=saved_vuln.affected_service,
+                    commit_sha=saved_vuln.commit_sha,
+                    target_snapshot_id=saved_vuln.target_snapshot_id,
+                    exposure_tier=saved_vuln.exposure_tier,
+                    trust_ring=saved_vuln.trust_ring,
+                    data_sensitivity=list(saved_vuln.data_sensitivity),
+                    affected_package=saved_vuln.affected_package,
+                    affected_version=saved_vuln.affected_version,
+                    affected_repos=list(saved_vuln.affected_repos),
+                    dependency_in_use=saved_vuln.dependency_in_use,
+                    enrichment_status=saved_vuln.enrichment_status,
+                    reachability_verdict=saved_vuln.reachability_verdict,
+                    repro_status=saved_vuln.repro_status,
+                ),
+            ).with_computed_hash()
+            await self._fact_queue.enqueue(transition_fact)
 
         return VerificationOutcome(
             vulnerability=saved_vuln,

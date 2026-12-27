@@ -1352,10 +1352,32 @@ async def test_default_lifecycle_rule_pack_preloads_idempotently_and_reconciles(
         assert "control_degraded_telemetry_emits_anomaly" in fired4
         assert {"zero_auth_rollback", "re_score"}.issubset(wfs4)
 
-        # Confirmed vuln dispatches BOTH mitigation_synthesis & code_remediation
+        # Validated + unverified vuln dispatches two_stage_verification (and NOT mitigation/remediation)
+        validated_fact = FactEnvelope(
+            fact_type=FactType.VULNERABILITY_OBSERVED,
+            source_watcher="enrichment_workflow",
+            external_delivery_id="pre-val-1",
+            ordering_key="svc:api",
+            subject_node_id="vuln:pre-val-1",
+            subject_node_type=NodeType.VULNERABILITY,
+            payload=VulnerabilityFactPayload(
+                source_type=VulnerabilitySourceType.CVE,
+                cve_id="CVE-2026-9904",
+                cwe_severity=8.2,
+                affected_service="svc:api",
+                enrichment_status=EnrichmentStatus.VALIDATED,
+                repro_status=ReproStatus.UNVERIFIED,
+            ),
+        ).with_computed_hash()
+        res_val = await container.enqueue_and_reconcile_fact(validated_fact, auto_drain=True)
+        wfs_val = {w["workflow"] for w in res_val["reconciled"][0]["workflows_dispatched"]}
+        assert "two_stage_verification" in wfs_val
+        assert "mitigation_synthesis" not in wfs_val
+
+        # Confirmed vuln dispatches BOTH mitigation_synthesis & code_remediation (and NOT two_stage_verification)
         confirmed_fact = FactEnvelope(
             fact_type=FactType.VULNERABILITY_OBSERVED,
-            source_watcher="oracle",
+            source_watcher="verification_workflow",
             external_delivery_id="pre-conf-1",
             ordering_key="svc:api",
             subject_node_id="vuln:pre-conf-1",
@@ -1371,7 +1393,8 @@ async def test_default_lifecycle_rule_pack_preloads_idempotently_and_reconciles(
         ).with_computed_hash()
         res5 = await container.enqueue_and_reconcile_fact(confirmed_fact, auto_drain=True)
         wfs5 = {w["workflow"] for w in res5["reconciled"][0]["workflows_dispatched"]}
-        assert {"mitigation_synthesis", "code_remediation", "two_stage_verification"}.issubset(wfs5)
+        assert {"mitigation_synthesis", "code_remediation"}.issubset(wfs5)
+        assert "two_stage_verification" not in wfs5
 
         # Canary deploy -> regression_gate; open PR -> pr_context_inheritance; docs -> check_broken_invariants
         canary_fact = FactEnvelope(

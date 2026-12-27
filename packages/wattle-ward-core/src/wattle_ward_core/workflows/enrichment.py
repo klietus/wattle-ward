@@ -17,10 +17,12 @@ from wattle_ward_core.domain.enrichment import (
 from wattle_ward_core.domain.enums import (
     EdgeType,
     EnrichmentStatus,
+    FactType,
     MutatorPrincipal,
     NodeType,
     ReachabilityVerdict,
 )
+from wattle_ward_core.domain.facts import FactEnvelope, VulnerabilityFactPayload
 from wattle_ward_core.domain.nodes.deployment import DeploymentNode
 from wattle_ward_core.domain.nodes.endpoint import EndpointNode
 from wattle_ward_core.domain.nodes.service import ServiceNode
@@ -30,6 +32,7 @@ from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.traces import ReasoningTrace, SymbolTraceEntry
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.enrichment import EnrichmentProvider
+from wattle_ward_core.ports.facts import FactQueue
 from wattle_ward_core.ports.telemetry import NoopTelemetryProvider, TelemetryProvider
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.scoring import BlastRadiusScorer
@@ -75,12 +78,14 @@ class EnrichmentWorkflow:
         artifacts: ArtifactStore,
         providers: list[EnrichmentProvider],
         scorer: BlastRadiusScorer | None = None,
+        fact_queue: FactQueue | None = None,
         telemetry: TelemetryProvider | None = None,
     ) -> None:
         self._graph = graph_service
         self._artifacts = artifacts
         self._providers = list(providers)
         self._scorer = scorer
+        self._fact_queue = fact_queue
         self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
 
     def register_provider(self, provider: EnrichmentProvider) -> None:
@@ -385,6 +390,37 @@ class EnrichmentWorkflow:
                 saved.node_id,
                 triggering_event_hash=saved.state_version_hash,
             )
+
+        if self._fact_queue is not None:
+            transition_fact = FactEnvelope(
+                fact_type=FactType.VULNERABILITY_OBSERVED,
+                source_watcher="enrichment_workflow",
+                external_delivery_id=f"transition:enrichment:{saved.node_id}:{saved.version}",
+                ordering_key=f"vuln:{saved.node_id}",
+                subject_node_id=saved.node_id,
+                subject_node_type=NodeType.VULNERABILITY,
+                payload=VulnerabilityFactPayload(
+                    source_type=saved.source_type,
+                    external_id=saved.external_id,
+                    cve_id=saved.cve_id,
+                    cwe_id=saved.cwe_id,
+                    cwe_severity=saved.cwe_severity,
+                    affected_service=saved.affected_service,
+                    commit_sha=saved.commit_sha,
+                    target_snapshot_id=saved.target_snapshot_id,
+                    exposure_tier=saved.exposure_tier,
+                    trust_ring=saved.trust_ring,
+                    data_sensitivity=list(saved.data_sensitivity),
+                    affected_package=saved.affected_package,
+                    affected_version=saved.affected_version,
+                    affected_repos=list(saved.affected_repos),
+                    dependency_in_use=saved.dependency_in_use,
+                    enrichment_status=saved.enrichment_status,
+                    reachability_verdict=saved.reachability_verdict,
+                    repro_status=saved.repro_status,
+                ),
+            ).with_computed_hash()
+            await self._fact_queue.enqueue(transition_fact)
 
         return EnrichmentOutcome(
             vulnerability_node_id=saved.node_id,

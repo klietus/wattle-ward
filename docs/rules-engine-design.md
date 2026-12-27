@@ -397,7 +397,7 @@ Out of the box, Wattle Ward ships with a built-in default rule pack defined in `
 | # | Rule ID | Stratum | Priority | Trigger `FactType` & Predicates | Actions, Derived Facts & Dispatched Workflows |
 |---|---|---|---|---|---|
 | 1 | `vuln_detected_dispatch_enrichment` | 0 | 5 | `vulnerability_observed`: `enrichment_status == "pending"` | `dispatch_workflow("enrichment")` on `subject` |
-| 2 | `vuln_validated_reachable_dispatch_verification` | 0 | 10 | `vulnerability_observed`: `enrichment_status == "validated"` AND `reachability_verdict != "unreachable"` | `set_node_fields(exposure_alert_open=True)` + `dispatch_workflow("two_stage_verification")` on `subject` |
+| 2 | `vuln_validated_reachable_dispatch_verification` | 0 | 10 | `vulnerability_observed`: `enrichment_status == "validated"` AND `reachability_verdict != "unreachable"` AND `repro_status == "unverified"` | `set_node_fields(exposure_alert_open=True)` + `dispatch_workflow("two_stage_verification")` on `subject` |
 | 3 | `vuln_confirmed_dispatch_mitigation` | 0 | 12 | `vulnerability_observed`: `repro_status == "confirmed"` | `dispatch_workflow("mitigation_synthesis")` on `subject` |
 | 4 | `vuln_confirmed_dispatch_code_remediation` | 0 | 13 | `vulnerability_observed`: `repro_status == "confirmed"` | `dispatch_workflow("code_remediation")` on `subject` |
 | 5 | `vuln_unused_dependency_deprioritize` | 0 | 15 | `vulnerability_observed`: `dependency_in_use == False` AND `reachability_verdict == "unreachable"` | `set_node_fields(priority_score=5.0, exposure_alert_open=False)` + `emit_derived_fact("repro_suppressed_unused_dependency")` |

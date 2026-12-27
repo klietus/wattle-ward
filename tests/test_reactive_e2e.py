@@ -65,7 +65,46 @@ async def test_full_reactive_lifecycle_from_cve_feed_to_stopgap_retirement(tmp_p
             }
         )
 
-        # Ingest CVE through calibrated feed gate -> cascades automatically!
+        # Ingest CVE through calibrated feed gate -> cascades automatically via FactQueue + rules!
+        counts = {
+            "enrichment": 0,
+            "verification": 0,
+            "mitigation": 0,
+            "remediation": 0,
+            "naked_repro": 0,
+        }
+        orig_enrich = c.enrichment_workflow.enrich_vulnerability
+        orig_verify = c.verification_workflow.execute
+        orig_mitigate = c.mitigation_workflow.synthesize_and_shadow
+        orig_remediate = c.remediation_workflow.generate_and_verify_patch
+        orig_naked = c.naked_repro_workflow.evaluate_merged_pr
+
+        async def _wrap_enrich(*args: object, **kwargs: object) -> object:
+            counts["enrichment"] += 1
+            return await orig_enrich(*args, **kwargs)  # type: ignore[arg-type]
+
+        async def _wrap_verify(*args: object, **kwargs: object) -> object:
+            counts["verification"] += 1
+            return await orig_verify(*args, **kwargs)  # type: ignore[arg-type]
+
+        async def _wrap_mitigate(*args: object, **kwargs: object) -> object:
+            counts["mitigation"] += 1
+            return await orig_mitigate(*args, **kwargs)  # type: ignore[arg-type]
+
+        async def _wrap_remediate(*args: object, **kwargs: object) -> object:
+            counts["remediation"] += 1
+            return await orig_remediate(*args, **kwargs)  # type: ignore[arg-type]
+
+        async def _wrap_naked(*args: object, **kwargs: object) -> object:
+            counts["naked_repro"] += 1
+            return await orig_naked(*args, **kwargs)  # type: ignore[arg-type]
+
+        c.enrichment_workflow.enrich_vulnerability = _wrap_enrich  # type: ignore[method-assign]
+        c.verification_workflow.execute = _wrap_verify  # type: ignore[method-assign]
+        c.mitigation_workflow.synthesize_and_shadow = _wrap_mitigate  # type: ignore[method-assign]
+        c.remediation_workflow.generate_and_verify_patch = _wrap_remediate  # type: ignore[method-assign]
+        c.naked_repro_workflow.evaluate_merged_pr = _wrap_naked  # type: ignore[method-assign]
+
         res = await c.ingest_feed_event(
             FeedEventEnvelope(
                 feed_id="cve_findings",
@@ -83,8 +122,37 @@ async def test_full_reactive_lifecycle_from_cve_feed_to_stopgap_retirement(tmp_p
             )
         )
         vuln_id = res["dispatched"][0]["vulnerability_id"]
+        assert res["dispatched"][0]["reconciled"] is True
+        assert res["dispatched"][0]["deduplicated"] is False
 
         # Verify reactive cascade reached Enrichment VALIDATED -> Stage 2 CONFIRMED -> Control SHADOW
+        # AND each workflow fired EXACTLY ONCE (zero split-brain double-firing!)
+        assert counts["enrichment"] == 1
+        assert counts["verification"] == 1
+        assert counts["mitigation"] == 1
+        assert counts["remediation"] == 1
+
+        # Structurally duplicate finding (different delivery_id & external_id) deduplicates cleanly
+        # without re-triggering EnrichmentWorkflow!
+        dup_res = await c.ingest_feed_event(
+            FeedEventEnvelope(
+                feed_id="cve_findings",
+                external_delivery_id="reactive-cve-dup-2",
+                entity_key="CVE-2026-0812-dup",
+                payload={
+                    "external_id": "VULN-REACTIVE-DUP-2",
+                    "source_type": VulnerabilitySourceType.CVE.value,
+                    "cve_id": "CVE-2026-0812",
+                    "affected_service": "svc:payments",
+                    "endpoint_id": "ep:payments/POST/v2/webhooks",
+                    "affected_version": "1.2.0",
+                    "trust_ring": TrustRing.RING_0.value,
+                },
+            )
+        )
+        assert dup_res["dispatched"][0]["deduplicated"] is True
+        assert dup_res["dispatched"][0]["vulnerability_id"] == vuln_id
+        assert counts["enrichment"] == 1
         vuln = await c.graph_service.get_node(vuln_id)
         assert isinstance(vuln, VulnerabilityNode)
         assert vuln.enrichment_status == EnrichmentStatus.VALIDATED
@@ -143,6 +211,7 @@ async def test_full_reactive_lifecycle_from_cve_feed_to_stopgap_retirement(tmp_p
         final_vuln = await c.graph_service.get_node(vuln_id)
         assert isinstance(final_vuln, VulnerabilityNode)
         assert final_vuln.repro_status == ReproStatus.RESOLVED
+        assert counts["naked_repro"] == 1
 
         # Deployment promotion canary -> prod_100 triggers reactive re-score cleanly
         await c.deployment_watcher.handle(
@@ -224,3 +293,44 @@ async def test_transactional_outbox_replay_and_hop_limit(tmp_path: Path) -> None
                     hop_count=99,
                 )
             )
+
+
+async def test_findings_webhook_enqueue_only_when_auto_reconcile_disabled(tmp_path: Path) -> None:
+    """In distributed mode (watchers_auto_reconcile=False), /webhooks/findings enqueues onto FactQueue."""
+    settings = WattleWardSettings(
+        data_dir=str(tmp_path),
+        watchers_auto_reconcile=False,
+        enable_reactive_workflows=False,
+    )
+    async with WattleWardContainer(settings) as c:
+        res = await c.ingest_feed_event(
+            FeedEventEnvelope(
+                feed_id="cve_findings",
+                external_delivery_id="dist-cve-1",
+                entity_key="CVE-2026-4444",
+                payload={
+                    "external_id": "VULN-DIST-1",
+                    "source_type": VulnerabilitySourceType.CVE.value,
+                    "cve_id": "CVE-2026-4444",
+                    "cwe_id": "CWE-89",
+                    "cwe_severity": 9.1,
+                    "affected_service": "svc:ledger",
+                },
+            )
+        )
+        dispatched = res["dispatched"][0]
+        assert dispatched["status"] == "enqueued"
+        assert dispatched["reconciled"] is False
+        assert dispatched["vulnerability_id"] == "vuln:VULN-DIST-1"
+        assert dispatched["deduplicated"] is False
+        assert (await c.fact_queue.depth())["pending"] == 1
+        assert await c.graph_service.get_node("vuln:VULN-DIST-1") is None
+
+        # Distributed worker drains FactQueue -> materializes VulnerabilityNode & fires core rules
+        outcomes = await c.fact_reconciler.drain_queue(consumer_id="worker-dist")
+        assert len(outcomes) == 1
+        assert (await c.fact_queue.depth())["pending"] == 0
+        vuln = await c.graph_service.get_node("vuln:VULN-DIST-1")
+        assert isinstance(vuln, VulnerabilityNode)
+        assert vuln.cve_id == "CVE-2026-4444"
+        assert vuln.priority_score >= 90.0

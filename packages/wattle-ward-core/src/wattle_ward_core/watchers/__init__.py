@@ -19,6 +19,7 @@ from wattle_ward_core.watchers.edge_telemetry import (
     EdgeTelemetryIngestOutcome,
     normalize_alertmanager_payload,
 )
+from wattle_ward_core.watchers.findings import VulnerabilityFindingWatcher
 from wattle_ward_core.watchers.github_org import (
     GitHubOrgWebhookWatcher,
     normalize_github_org_event,
@@ -46,6 +47,7 @@ __all__ = [
     "JiraProjectWatcher",
     "OutOfBandRepoWatcher",
     "PolicyControlWatcher",
+    "VulnerabilityFindingWatcher",
     "normalize_alertmanager_payload",
     "normalize_cartography_deployment",
     "normalize_cartography_endpoint",

@@ -192,10 +192,17 @@ class VulnerabilityFactPayload(BaseModel):
 
     fact_kind: Literal["vulnerability_observed"] = "vulnerability_observed"
     source_type: VulnerabilitySourceType = VulnerabilitySourceType.CVE
+    external_id: str | None = None
     cve_id: str | None = None
     cwe_id: str | None = None
-    cwe_severity: float = 0.0
+    cwe_severity: float = 5.0
     affected_service: str = ""
+    endpoint_id: str | None = None
+    commit_sha: str = ""
+    target_snapshot_id: str = ""
+    exposure_tier: ExposureTier = ExposureTier.INTERNAL_VPC
+    trust_ring: TrustRing = TrustRing.RING_2
+    data_sensitivity: list[DataSensitivity] = Field(default_factory=list)
     affected_package: str | None = None
     affected_version: str | None = None
     affected_repos: list[str] = Field(default_factory=list)

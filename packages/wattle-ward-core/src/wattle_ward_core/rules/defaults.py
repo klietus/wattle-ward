@@ -99,6 +99,11 @@ def default_lifecycle_rule_pack() -> RulePackManifest:
                                 op="ne",
                                 value="unreachable",
                             ),
+                            FieldPredicate(
+                                field="fact.payload.repro_status",
+                                op="eq",
+                                value="unverified",
+                            ),
                         ]
                     ),
                 ),

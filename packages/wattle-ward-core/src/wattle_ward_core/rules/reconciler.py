@@ -10,8 +10,10 @@ from typing import Any
 from wattle_ward_core.domain.canonical import VOLATILE_NODE_FIELDS, sha256_canonical
 from wattle_ward_core.domain.enums import (
     EdgeType,
+    EnrichmentStatus,
     MutatorPrincipal,
     NodeType,
+    ReproStatus,
     RuleActionType,
 )
 from wattle_ward_core.domain.facts import (
@@ -486,52 +488,87 @@ class FactReconciler:
                     existing.model_copy(update=ctrl_updates),
                     mutator=MutatorPrincipal.POLICY_WATCHER,
                 )
-        elif isinstance(p, VulnerabilityFactPayload) and existing is None:
-            dedup_fp = sha256_canonical(
-                {
-                    "affected_service": p.affected_service.strip().lower(),
-                    "target_endpoint_id": "",
-                    "cve_id": (p.cve_id or "").strip().upper(),
-                    "cwe_id": (p.cwe_id or "").strip().upper(),
-                    "affected_package": (p.affected_package or "").strip().lower(),
-                }
-            )
-            matched_existing: VulnerabilityNode | None = None
-            for v_node in await self._graph.list_nodes(NodeType.VULNERABILITY):
-                if isinstance(v_node, VulnerabilityNode) and v_node.dedup_fingerprint == dedup_fp:
-                    matched_existing = v_node
-                    break
-            if matched_existing is not None:
-                saved = matched_existing
-                details["deduplicated_vulnerability_id"] = matched_existing.node_id
+        elif isinstance(p, VulnerabilityFactPayload):
+            if existing is not None:
+                is_lifecycle_transition = (
+                    fact.source_watcher in {"enrichment_workflow", "verification_workflow"}
+                    or p.enrichment_status != EnrichmentStatus.PENDING
+                    or p.repro_status != ReproStatus.UNVERIFIED
+                )
+                saved = existing
+                details["vulnerability_id"] = existing.node_id
+                if is_lifecycle_transition:
+                    details["deduplicated"] = False
+                else:
+                    details["deduplicated"] = True
+                    details["deduplicated_vulnerability_id"] = existing.node_id
             else:
-                vuln = VulnerabilityNode(
-                    node_id=fact.subject_node_id,
-                    source_type=p.source_type,
-                    cve_id=p.cve_id,
-                    cwe_id=p.cwe_id,
-                    cwe_severity=p.cwe_severity,
-                    affected_service=p.affected_service,
-                    affected_package=p.affected_package,
-                    affected_version=p.affected_version,
-                    target_snapshot_id=(
+                dedup_fp = sha256_canonical(
+                    {
+                        "affected_service": p.affected_service.strip().lower(),
+                        "target_endpoint_id": (p.endpoint_id or "").strip().lower(),
+                        "cve_id": (p.cve_id or "").strip().upper(),
+                        "cwe_id": (p.cwe_id or "").strip().upper(),
+                        "affected_package": (p.affected_package or "").strip().lower(),
+                    }
+                )
+                matched_existing: VulnerabilityNode | None = None
+                for v_node in await self._graph.list_nodes(NodeType.VULNERABILITY):
+                    if not isinstance(v_node, VulnerabilityNode):
+                        continue
+                    if v_node.dedup_fingerprint == dedup_fp or (
+                        p.external_id and v_node.external_id == p.external_id
+                    ):
+                        matched_existing = v_node
+                        break
+                if matched_existing is not None:
+                    saved = matched_existing
+                    details["vulnerability_id"] = matched_existing.node_id
+                    details["deduplicated"] = True
+                    details["deduplicated_vulnerability_id"] = matched_existing.node_id
+                else:
+                    target_snapshot_id = p.target_snapshot_id or (
                         f"snap:{p.affected_service}:latest" if p.affected_service else ""
-                    ),
-                    dedup_fingerprint=dedup_fp,
-                )
-                saved, _ = await self._graph.commit_node(
-                    vuln, mutator=MutatorPrincipal.INTAKE_AGENT
-                )
-                if (
-                    p.affected_service
-                    and await self._graph.get_node(p.affected_service) is not None
-                ):
-                    await self._graph.commit_edge(
-                        edge_type=EdgeType.AFFECTS,
-                        source_id=saved.node_id,
-                        target_id=p.affected_service,
-                        mutator=MutatorPrincipal.INTAKE_AGENT,
                     )
+                    vuln = VulnerabilityNode(
+                        node_id=fact.subject_node_id,
+                        external_id=p.external_id,
+                        source_type=p.source_type,
+                        cve_id=p.cve_id,
+                        cwe_id=p.cwe_id,
+                        cwe_severity=p.cwe_severity,
+                        affected_service=p.affected_service,
+                        commit_sha=p.commit_sha,
+                        target_snapshot_id=target_snapshot_id,
+                        exposure_tier=p.exposure_tier,
+                        trust_ring=p.trust_ring,
+                        data_sensitivity=list(p.data_sensitivity),
+                        affected_package=p.affected_package,
+                        affected_version=p.affected_version,
+                        dedup_fingerprint=dedup_fp,
+                    )
+                    saved, _ = await self._graph.commit_node(
+                        vuln, mutator=MutatorPrincipal.INTAKE_AGENT
+                    )
+                    details["vulnerability_id"] = saved.node_id
+                    details["deduplicated"] = False
+                    if p.endpoint_id and await self._graph.get_node(p.endpoint_id) is not None:
+                        await self._graph.commit_edge(
+                            edge_type=EdgeType.AFFECTS,
+                            source_id=saved.node_id,
+                            target_id=p.endpoint_id,
+                            mutator=MutatorPrincipal.INTAKE_AGENT,
+                        )
+                    elif (
+                        p.affected_service
+                        and await self._graph.get_node(p.affected_service) is not None
+                    ):
+                        await self._graph.commit_edge(
+                            edge_type=EdgeType.AFFECTS,
+                            source_id=saved.node_id,
+                            target_id=p.affected_service,
+                            mutator=MutatorPrincipal.INTAKE_AGENT,
+                        )
 
         new_state = (
             saved.model_dump(mode="json", exclude=set(VOLATILE_NODE_FIELDS))
@@ -562,6 +599,54 @@ class FactReconciler:
             },
         ):
             subject, delta, details = await self._materialize_base_fact(normalized)
+            if details.get("deduplicated") is True:
+                resolved_subject_id = (
+                    subject.node_id if subject is not None else normalized.subject_node_id
+                )
+                dedup_trace = ReasoningTrace(
+                    verdict="RECONCILED:STRUCTURAL_DEDUP_SKIPPED",
+                    subject_node_id=resolved_subject_id,
+                    symbol_trace=[
+                        SymbolTraceEntry(
+                            node_type=normalized.subject_node_type,
+                            node_id=resolved_subject_id,
+                            attributes={
+                                "fact_type": normalized.fact_type.value,
+                                "deduplicated": True,
+                            },
+                        )
+                    ],
+                    triggering_event_hash=normalized.fact_hash,
+                    rationale={
+                        "fact_id": normalized.fact_id,
+                        "deduplicated_vulnerability_id": details.get(
+                            "deduplicated_vulnerability_id", resolved_subject_id
+                        ),
+                    },
+                ).with_computed_proof()
+                await self._graph.ledger.append_trace(dedup_trace)
+                duration_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+                self._telemetry.metrics.increment(
+                    MetricNames.RECONCILER_RUNS_TOTAL,
+                    tags={"fact_type": normalized.fact_type.value, "outcome": "deduplicated"},
+                )
+                self._telemetry.metrics.observe_histogram(
+                    MetricNames.RECONCILER_DURATION_MS,
+                    duration_ms,
+                    tags={"fact_type": normalized.fact_type.value},
+                )
+                return ReconciliationOutcome(
+                    fact_id=normalized.fact_id,
+                    subject_node_id=resolved_subject_id,
+                    rules_fired=[],
+                    mutated_node_ids=[],
+                    workflows_dispatched=[],
+                    shadow_diffs=[],
+                    reasoning_trace_id=dedup_trace.decision_id,
+                    duration_ms=duration_ms,
+                    details=details,
+                )
+
             active_packs = await self._rules.get_active_packs()
             eval_out = await self._evaluator.evaluate_packs(
                 packs=active_packs,

@@ -61,6 +61,7 @@ from wattle_ward_core.watchers.cartography import CartographySnapshotWatcher
 from wattle_ward_core.watchers.deployment_infra import DeploymentInfraWatcher
 from wattle_ward_core.watchers.docs_as_code import DocsAsCodeWatcher
 from wattle_ward_core.watchers.edge_telemetry import EdgeTelemetryAlertWatcher
+from wattle_ward_core.watchers.findings import VulnerabilityFindingWatcher
 from wattle_ward_core.watchers.github_org import GitHubOrgWebhookWatcher
 from wattle_ward_core.watchers.github_pr import GitHubPRWatcher
 from wattle_ward_core.watchers.jira_project import JiraProjectWatcher
@@ -243,11 +244,17 @@ class WattleWardContainer:
         )
 
         # Deterministic workflows
+        transition_fact_queue = (
+            self.fact_queue
+            if (self.settings.enable_reactive_workflows and self.settings.preload_default_rules)
+            else None
+        )
         self.enrichment_workflow = EnrichmentWorkflow(
             graph_service=self.graph_service,
             artifacts=self.artifact_store,
             providers=self.enrichment_providers,
             scorer=self.scorer,
+            fact_queue=transition_fact_queue,
             telemetry=self.telemetry,
         )
         self.verification_workflow = TwoStageVerificationWorkflow(
@@ -256,6 +263,7 @@ class WattleWardContainer:
             sandbox_runner=self.sandbox_runner,
             synthesis_agent=self.synthesis_agent,
             environment_resolver=self.environment_resolver,
+            fact_queue=transition_fact_queue,
             telemetry=self.telemetry,
         )
         self.mitigation_workflow = MitigationSynthesisWorkflow(
@@ -348,6 +356,9 @@ class WattleWardContainer:
 
         # Scoped deterministic watchers (all route strictly through FactQueue -> FactReconciler)
         watcher_reconciler = self.fact_reconciler if self.settings.watchers_auto_reconcile else None
+        self.findings_watcher = VulnerabilityFindingWatcher(
+            self.fact_queue, reconciler=watcher_reconciler, telemetry=self.telemetry
+        )
         self.github_watcher = GitHubPRWatcher(
             self.fact_queue, reconciler=watcher_reconciler, telemetry=self.telemetry
         )
@@ -402,6 +413,7 @@ class WattleWardContainer:
                 verification_workflow=self.verification_workflow,
                 mitigation_workflow=self.mitigation_workflow,
                 naked_repro_workflow=self.naked_repro_workflow,
+                fact_queue_routed=self.settings.preload_default_rules,
             )
 
         # Live SOC Operations Console SSE event broadcaster (always active on EventBus)
@@ -723,13 +735,18 @@ class WattleWardContainer:
         delivery_id = decision.external_delivery_id
 
         for target in decision.route_targets:
-            if target == "service:intake":
-                intake_res = await self.intake_service.ingest_finding(payload)
+            if target in {"service:intake", "watcher:findings"}:
+                res = await self.findings_watcher.process_event(
+                    external_delivery_id=delivery_id, payload=payload, already_deduped=True
+                )
                 results.append(
                     {
                         "target": target,
-                        "vulnerability_id": intake_res.vulnerability.node_id,
-                        "deduplicated": intake_res.deduplicated,
+                        **res,
+                        "vulnerability_id": res.get("vulnerability_id", res.get("node_id")),
+                        "deduplicated": bool(
+                            res.get("deduplicated") or res.get("status") == "duplicate_ignored"
+                        ),
                     }
                 )
             elif target == "watcher:github_pr":
