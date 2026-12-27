@@ -41,6 +41,11 @@ class WattleWardSettings(BaseSettings):
     rules_dir: str | None = None
     preload_default_rules: bool = True
     scheduler_lease_backend: str = "local"
+    agent_task_queue_backend: str = "local"
+    workflow_execution_mode: Literal["sync", "async_queue"] = "sync"
+    agent_task_lease_seconds: float = Field(default=120.0, ge=5.0, le=3600.0)
+    agent_task_max_in_flight_per_group: int = Field(default=1, ge=1, le=100)
+    agent_task_reap_interval_s: float = Field(default=15.0, ge=0.1, le=3600.0)
 
     # Scaled-out worker & zero-touch out-of-band poller configuration
     worker_id: str | None = None

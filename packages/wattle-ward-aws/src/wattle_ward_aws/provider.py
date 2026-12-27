@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.execution import SandboxRunner
@@ -18,6 +19,7 @@ from wattle_ward_core.ports.telemetry import MetricsProvider
 
 from wattle_ward_aws.cloudwatch_metrics import CloudWatchMetricsProvider
 from wattle_ward_aws.config import AWSAdapterConfig
+from wattle_ward_aws.dynamodb_agent_tasks import DynamoDBAgentTaskQueue
 from wattle_ward_aws.dynamodb_ledger import DynamoDBGateStateStore, DynamoDBLedgerStore
 from wattle_ward_aws.dynamodb_scheduler_lease import DynamoDBSchedulerLeaseStore
 from wattle_ward_aws.neptune_graph import NeptuneGraphStore
@@ -76,3 +78,6 @@ class AWSAdapterProvider:
 
     def build_scheduler_lease_store(self, config: dict[str, Any]) -> SchedulerLeaseStore:
         return DynamoDBSchedulerLeaseStore(self._cfg(config))
+
+    def build_agent_task_queue(self, config: dict[str, Any]) -> AgentTaskQueue:
+        return DynamoDBAgentTaskQueue(self._cfg(config))

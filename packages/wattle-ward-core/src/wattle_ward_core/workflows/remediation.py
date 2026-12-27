@@ -7,7 +7,11 @@ from wattle_ward_core.domain.errors import NodeNotFoundError, WattleWardError
 from wattle_ward_core.domain.nodes.oracle import OracleNode
 from wattle_ward_core.domain.nodes.vulnerability import VulnerabilityNode
 from wattle_ward_core.domain.traces import ReasoningTrace, SymbolTraceEntry
-from wattle_ward_core.domain.verification import OracleSpec, RemediationValidationResult
+from wattle_ward_core.domain.verification import (
+    OracleSpec,
+    RemediationPatchProposal,
+    RemediationValidationResult,
+)
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.execution import RemediationAgent, SandboxRunner
 from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
@@ -35,7 +39,20 @@ class CodeRemediationWorkflow:
         self._evaluator = oracle_evaluator or DeterministicOracleEvaluator()
         self._env_resolver = environment_resolver or EnvironmentTargetResolver(graph_service)
 
-    async def generate_and_verify_patch(self, vuln_id: str) -> RemediationValidationResult:
+    async def verify_reported_patch(
+        self,
+        vuln_id: str,
+        proposal: RemediationPatchProposal,
+    ) -> RemediationValidationResult:
+        """Deterministically validate an async agent's RemediationPatchProposal in a naked sandbox."""
+        return await self.generate_and_verify_patch(vuln_id, precomputed_proposal=proposal)
+
+    async def generate_and_verify_patch(
+        self,
+        vuln_id: str,
+        *,
+        precomputed_proposal: RemediationPatchProposal | None = None,
+    ) -> RemediationValidationResult:
         raw_v = await self._graph.require_node(vuln_id)
         if not isinstance(raw_v, VulnerabilityNode):
             raise TypeError(f"Expected VulnerabilityNode for '{vuln_id}'")
@@ -65,7 +82,11 @@ class CodeRemediationWorkflow:
         if oracle.last_trace_ref and await self._artifacts.exists(oracle.last_trace_ref):
             trace_data = (await self._artifacts.get_bytes(oracle.last_trace_ref)).decode("utf-8")
 
-        proposal = await self._agent.synthesize_patch(vuln, oracle, repro_script, trace_data)
+        proposal = (
+            precomputed_proposal
+            if precomputed_proposal is not None
+            else await self._agent.synthesize_patch(vuln, oracle, repro_script, trace_data)
+        )
         patch_ref = await self._artifacts.put_json(
             {
                 "canonical_id": vuln.canonical_id,

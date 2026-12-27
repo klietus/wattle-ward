@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from wattle_ward_contracts import (
+    AgentTaskQueueContractSuite,
     ArtifactStoreContractSuite,
     CalibratedDecisionModelContractSuite,
     EdgeEnforcerContractSuite,
@@ -26,6 +27,7 @@ from wattle_ward_contracts import (
     TelemetryProviderContractSuite,
     TrafficReplayEngineContractSuite,
 )
+from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
@@ -65,6 +67,7 @@ from wattle_ward_local.memory_enforcer import InMemoryEdgeEnforcer
 from wattle_ward_local.mock_agents import LocalTrafficReplayEngine
 from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
 from wattle_ward_local.saas_sandbox import SaaSStagingSandboxConfig, SaaSStagingSandboxRunner
+from wattle_ward_local.sqlite_agent_tasks import SQLiteAgentTaskQueue
 from wattle_ward_local.sqlite_fact_queue import SQLiteFIFOFactQueue
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
@@ -386,3 +389,12 @@ class TestLocalSchedulerLeaseStoreContract(SchedulerLeaseStoreContractSuite):
         await store.initialize()
         yield store
         await store.close()
+
+
+class TestLocalAgentTaskQueueContract(AgentTaskQueueContractSuite):
+    @pytest.fixture
+    async def task_queue(self, tmp_path: Path) -> AsyncIterator[AgentTaskQueue]:
+        queue = SQLiteAgentTaskQueue(SharedSQLiteDatabase(tmp_path / "agent_tasks.db"))
+        await queue.initialize()
+        yield queue
+        await queue.close()

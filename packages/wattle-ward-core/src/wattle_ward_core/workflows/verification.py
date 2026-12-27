@@ -86,7 +86,44 @@ class TwoStageVerificationWorkflow:
             )
             return outcome
 
-    async def _execute_inner(self, vuln_id: str) -> VerificationOutcome:
+    async def verify_reported_result(
+        self,
+        vuln_id: str,
+        stage1_result: ReportResultPayload,
+        *,
+        stage1_sandbox_id: str = "external-agent",
+    ) -> VerificationOutcome:
+        """Run deterministic Stage 2 virgin cold-boot verification on an async agent's report."""
+        t0 = time.perf_counter()
+        with self._telemetry.start_span(
+            "verification.stage2_from_report", attributes={"vuln_id": vuln_id}
+        ) as span:
+            outcome = await self._execute_inner(
+                vuln_id,
+                precomputed_stage1=stage1_result,
+                stage1_sandbox_id=stage1_sandbox_id,
+            )
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            status = outcome.vulnerability.repro_status.value
+            span.set_attribute("repro_status", status)
+            self._telemetry.metrics.increment(
+                MetricNames.VERIFICATION_RUNS_TOTAL,
+                tags={"repro_status": status},
+            )
+            self._telemetry.metrics.observe_histogram(
+                MetricNames.VERIFICATION_DURATION_MS,
+                duration_ms,
+                tags={"repro_status": status},
+            )
+            return outcome
+
+    async def _execute_inner(
+        self,
+        vuln_id: str,
+        *,
+        precomputed_stage1: ReportResultPayload | None = None,
+        stage1_sandbox_id: str | None = None,
+    ) -> VerificationOutcome:
         raw = await self._graph.require_node(vuln_id)
         if not isinstance(raw, VulnerabilityNode):
             raise TypeError(f"Expected VulnerabilityNode for '{vuln_id}'")
@@ -94,16 +131,21 @@ class TwoStageVerificationWorkflow:
 
         snapshot_id, _resolved_env = await self._env_resolver.resolve_snapshot_or_target(vuln)
 
-        # Stage 1: Ephemeral air-gapped synthesis sandbox
-        stage1_handle = await self._runner.provision(
-            snapshot_id, controls=[], network_isolated=True
-        )
-        try:
-            stage1_result = await self._agent.synthesize_reproduction(
-                vuln, stage1_handle, self._runner
+        if precomputed_stage1 is not None:
+            stage1_result = precomputed_stage1
+            resolved_stage1_sandbox_id = stage1_sandbox_id or "external-agent"
+        else:
+            # Stage 1: Ephemeral air-gapped synthesis sandbox
+            stage1_handle = await self._runner.provision(
+                snapshot_id, controls=[], network_isolated=True
             )
-        finally:
-            await self._runner.destroy(stage1_handle)
+            resolved_stage1_sandbox_id = stage1_handle.sandbox_id
+            try:
+                stage1_result = await self._agent.synthesize_reproduction(
+                    vuln, stage1_handle, self._runner
+                )
+            finally:
+                await self._runner.destroy(stage1_handle)
 
         # Persist Stage 1 artifacts immutably to CAS before Stage 2 boots
         repro_script_ref = await self._artifacts.put_bytes(
@@ -216,6 +258,6 @@ class TwoStageVerificationWorkflow:
             stage2_validation=stage2_validation,
             repro_script_ref=repro_script_ref,
             trace_artifact_ref=stage2_trace_ref,
-            stage1_sandbox_id=stage1_handle.sandbox_id,
+            stage1_sandbox_id=resolved_stage1_sandbox_id,
             stage2_sandbox_id=stage2_handle.sandbox_id,
         )

@@ -1,5 +1,6 @@
 """Reusable port contract test suites for Wattle Ward infrastructure, decision-model, and enrichment adapters."""
 
+from wattle_ward_contracts.agent_tasks_contract import AgentTaskQueueContractSuite
 from wattle_ward_contracts.artifacts_contract import ArtifactStoreContractSuite
 from wattle_ward_contracts.bus_contract import EventBusContractSuite
 from wattle_ward_contracts.enrichment_contract import (
@@ -27,6 +28,7 @@ from wattle_ward_contracts.telemetry_contract import (
 )
 
 __all__ = [
+    "AgentTaskQueueContractSuite",
     "ArtifactStoreContractSuite",
     "CalibratedDecisionModelContractSuite",
     "EdgeEnforcerContractSuite",

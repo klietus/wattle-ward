@@ -192,8 +192,17 @@ async def test_mcp_readonly_vs_full_modes_and_tool_execution(tmp_path: Path) -> 
         ro_tools = {t.name for t in await ro_mcp.list_tools()}
         full_tools = {t.name for t in await full_mcp.list_tools()}
 
-        assert len(ro_tools) == 15
-        assert len(full_tools) == 27
+        assert len(ro_tools) == 17
+        assert len(full_tools) == 32
+        assert "list_agent_tasks" in ro_tools
+        assert "list_workflow_runs" in ro_tools
+        assert "claim_agent_task" not in ro_tools
+        assert "report_agent_task_result" not in ro_tools
+        assert {
+            "claim_agent_task",
+            "heartbeat_agent_task",
+            "report_agent_task_result",
+        }.issubset(full_tools)
         assert "check_dependency_reachability" in ro_tools
         assert "get_telemetry_snapshot" in ro_tools
         assert "list_application_environments" in ro_tools

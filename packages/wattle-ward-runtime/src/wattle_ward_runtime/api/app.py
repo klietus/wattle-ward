@@ -14,9 +14,16 @@ import uuid6
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
+from wattle_ward_core.domain.agent_tasks import AgentCostTelemetry, AgentTaskReport
+from wattle_ward_core.domain.enums import (
+    AgentTaskKind,
+    AgentTaskStatus,
+    WorkflowRunStatus,
+)
 from wattle_ward_core.domain.errors import (
     AttestationVerificationError,
     NodeNotFoundError,
+    UnauthorizedMutationError,
     WattleWardError,
     WebhookSignatureError,
 )
@@ -123,6 +130,40 @@ class EvidenceBundleCompileRequest(BaseModel):
     p99_latency_delta_ms: float = 0.05
 
 
+class AgentTaskClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_id: str
+    task_kinds: list[AgentTaskKind] | None = None
+    lease_seconds: float | None = None
+    max_items: int = 1
+    max_in_flight_per_group: int | None = None
+
+
+class AgentTaskHeartbeatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lease_id: str
+    agent_id: str
+    extend_lease_s: float = 60.0
+    progress_message: str = ""
+    progress_pct: float | None = None
+
+
+class AgentTaskReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_id: str
+    lease_id: str | None = None
+    model_version: str = ""
+    status: str = "succeeded"
+    payload: dict[str, Any] = {}
+    error_message: str = ""
+    cost: AgentCostTelemetry = AgentCostTelemetry()
+
+
+class AgentTaskCancelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = "operator_cancelled"
+
+
 def create_app(
     *,
     settings: WattleWardSettings | None = None,
@@ -147,6 +188,7 @@ def create_app(
                         await active_container.fact_reconciler.drain_queue(
                             consumer_id="serve-bg-reconciler"
                         )
+                        await active_container.agent_task_coordinator.reap_expired_tasks()
                         await active_container.graph_service.replay_unpublished_events()
                     await asyncio.sleep(interval)
 
@@ -769,5 +811,175 @@ def create_app(
             )
         req = body or SOCSimulateRequest()
         return await run_soc_live_simulation(active_container, step_delay_ms=req.step_delay_ms)
+
+    # ------------------------------------------------------------------
+    # Durable Agent Task Queue & Workflow Run Status Endpoints
+    # ------------------------------------------------------------------
+
+    @app.get("/agent-tasks")
+    async def list_agent_tasks(
+        status: str | None = None,
+        task_kind: str | None = None,
+        subject_node_id: str | None = None,
+        run_id: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        try:
+            parsed_status = AgentTaskStatus(status) if status else None
+            parsed_kind = AgentTaskKind(task_kind) if task_kind else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        tasks = await active_container.agent_task_queue.list_tasks(
+            status=parsed_status,
+            task_kind=parsed_kind,
+            subject_node_id=subject_node_id,
+            run_id=run_id,
+            limit=max(1, min(limit, 200)),
+        )
+        depth = await active_container.agent_task_queue.queue_depth()
+        return {
+            "depth": depth,
+            "tasks": [t.model_dump(mode="json") for t in tasks],
+        }
+
+    @app.get("/agent-tasks/{task_id}")
+    async def get_agent_task(task_id: str) -> dict[str, Any]:
+        task = await active_container.agent_task_queue.get_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail=f"Agent task '{task_id}' not found")
+        return task.model_dump(mode="json")
+
+    @app.post("/agent-tasks/claim")
+    async def claim_agent_tasks(body: AgentTaskClaimRequest) -> dict[str, Any]:
+        claimed = await active_container.agent_task_coordinator.claim_next(
+            agent_id=body.agent_id,
+            task_kinds=body.task_kinds,
+            lease_seconds=(
+                body.lease_seconds
+                if body.lease_seconds is not None
+                else active_container.settings.agent_task_lease_seconds
+            ),
+            max_items=max(1, min(body.max_items, 20)),
+            max_in_flight_per_group=(
+                body.max_in_flight_per_group
+                if body.max_in_flight_per_group is not None
+                else active_container.settings.agent_task_max_in_flight_per_group
+            ),
+        )
+        return {"claimed": [t.model_dump(mode="json") for t in claimed]}
+
+    @app.post("/agent-tasks/{task_id}/heartbeat")
+    async def heartbeat_agent_task(
+        task_id: str,
+        body: AgentTaskHeartbeatRequest,
+    ) -> dict[str, Any]:
+        try:
+            resp = await active_container.agent_task_coordinator.heartbeat(
+                task_id=task_id,
+                lease_id=body.lease_id,
+                agent_id=body.agent_id,
+                extend_lease_s=body.extend_lease_s,
+                progress_message=body.progress_message,
+                progress_pct=body.progress_pct,
+            )
+            return resp.model_dump(mode="json")
+        except NodeNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except WattleWardError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/agent-tasks/{task_id}/report")
+    async def report_agent_task(
+        task_id: str,
+        request: Request,
+        body: AgentTaskReportRequest,
+    ) -> dict[str, Any]:
+        callback_token = request.headers.get("X-Wattle-Callback-Token")
+        try:
+            parsed_report = AgentTaskReport.model_validate(
+                {
+                    "task_id": task_id,
+                    "lease_id": body.lease_id,
+                    "agent_id": body.agent_id,
+                    "model_version": body.model_version,
+                    "status": body.status,
+                    "payload": body.payload,
+                    "error_message": body.error_message,
+                    "cost": body.cost.model_dump(mode="json"),
+                }
+            )
+            task, fact = await active_container.agent_task_coordinator.submit_report(
+                parsed_report,
+                callback_token=callback_token,
+                verify_token=True,
+            )
+        except UnauthorizedMutationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except NodeNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (WattleWardError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        reconciled_count = 0
+        if active_container.settings.watchers_auto_reconcile:
+            outcomes = await active_container.fact_reconciler.drain_queue(
+                consumer_id="api-agent-report"
+            )
+            reconciled_count = len(outcomes)
+        latest_task = await active_container.agent_task_queue.get_task(task.task_id) or task
+        run = await active_container.agent_task_queue.get_workflow_run(latest_task.run_id)
+        return {
+            "task": latest_task.model_dump(mode="json"),
+            "workflow_run": run.model_dump(mode="json") if run else None,
+            "fact_id": fact.fact_id,
+            "reconciled_count": reconciled_count,
+        }
+
+    @app.post("/agent-tasks/{task_id}/cancel")
+    async def cancel_agent_task(
+        task_id: str,
+        body: AgentTaskCancelRequest | None = None,
+    ) -> dict[str, Any]:
+        reason = body.reason if body is not None else "operator_cancelled"
+        try:
+            task = await active_container.agent_task_coordinator.cancel_task(task_id, reason=reason)
+            return task.model_dump(mode="json")
+        except NodeNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/agent-tasks/reap")
+    async def reap_agent_tasks() -> dict[str, Any]:
+        reaped = await active_container.agent_task_coordinator.reap_expired_tasks()
+        return {"reaped_count": len(reaped), "reaped": [t.model_dump(mode="json") for t in reaped]}
+
+    @app.get("/workflows/runs")
+    async def list_workflow_runs(
+        subject_node_id: str | None = None,
+        workflow_name: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        try:
+            parsed_status = WorkflowRunStatus(status) if status else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        runs = await active_container.agent_task_queue.list_workflow_runs(
+            subject_node_id=subject_node_id,
+            workflow_name=workflow_name,
+            status=parsed_status,
+            limit=max(1, min(limit, 200)),
+        )
+        return {"runs": [r.model_dump(mode="json") for r in runs]}
+
+    @app.get("/workflows/runs/{run_id}")
+    async def get_workflow_run(run_id: str) -> dict[str, Any]:
+        run = await active_container.agent_task_queue.get_workflow_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail=f"Workflow run '{run_id}' not found")
+        tasks = await active_container.agent_task_queue.list_tasks(run_id=run_id, limit=50)
+        return {
+            "run": run.model_dump(mode="json"),
+            "tasks": [t.model_dump(mode="json") for t in tasks],
+        }
 
     return app

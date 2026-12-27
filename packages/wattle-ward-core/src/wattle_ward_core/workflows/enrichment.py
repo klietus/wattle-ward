@@ -119,11 +119,44 @@ class EnrichmentWorkflow:
             )
             return outcome
 
+    async def apply_reported_result(
+        self,
+        vuln_id: str,
+        result: EnrichmentResult,
+        *,
+        triggering_event_hash: str | None = None,
+    ) -> EnrichmentOutcome:
+        """Deterministically validate and commit an async enrichment agent's EnrichmentResult."""
+        t0 = time.perf_counter()
+        with self._telemetry.start_span(
+            "enrichment.from_report", attributes={"vuln_id": vuln_id}
+        ) as span:
+            outcome = await self._enrich_vulnerability_inner(
+                vuln_id,
+                triggering_event_hash=triggering_event_hash,
+                precomputed_results=[result],
+            )
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            in_use_label = "unknown" if outcome.in_use is None else str(outcome.in_use).lower()
+            span.set_attribute("final_status", outcome.final_status.value)
+            span.set_attribute("in_use", in_use_label)
+            self._telemetry.metrics.increment(
+                MetricNames.ENRICHMENT_RUNS_TOTAL,
+                tags={"status": outcome.final_status.value, "in_use": in_use_label},
+            )
+            self._telemetry.metrics.observe_histogram(
+                MetricNames.ENRICHMENT_DURATION_MS,
+                duration_ms,
+                tags={"status": outcome.final_status.value},
+            )
+            return outcome
+
     async def _enrich_vulnerability_inner(
         self,
         vuln_id: str,
         *,
         triggering_event_hash: str | None = None,
+        precomputed_results: list[EnrichmentResult] | None = None,
     ) -> EnrichmentOutcome:
         raw = await self._graph.require_node(vuln_id)
         if not isinstance(raw, VulnerabilityNode):
@@ -199,60 +232,76 @@ class EnrichmentWorkflow:
         stored_refs: list[str] = list(vuln.enrichment_artifact_refs)
         providers_executed: list[str] = []
 
-        # Ordered enrichment chaining: advisory providers (e.g. osv_live, cve_research) enrich
-        # affected_package & affected_symbols first so downstream reachability providers can
-        # immediately scan repositories for those discovered packages and symbols.
-        discovered_symbols: list[str] = []
-        for provider in matching_providers:
-            providers_executed.append(provider.provider_id)
-            request = EnrichmentRequest(
-                vulnerability=dict(vuln_snapshot),
-                service=service_dump,
-                endpoints=endpoints_dump,
-                deployments=deployments_dump,
-                threat_models=threat_models_dump,
-            )
-            provider_t0 = time.perf_counter()
-            try:
-                with self._telemetry.start_span(
-                    "enrichment.provider",
-                    attributes={"provider_id": provider.provider_id, "vuln_id": vuln.node_id},
-                ):
-                    res = await provider.enrich(request)
-                results.append(res)
-                if res.affected_package and not vuln_snapshot.get("affected_package"):
-                    vuln_snapshot["affected_package"] = res.affected_package
-                if res.affected_ecosystem and not vuln_snapshot.get("affected_ecosystem"):
-                    vuln_snapshot["affected_ecosystem"] = res.affected_ecosystem
-                if res.affected_symbols:
-                    for sym in res.affected_symbols:
-                        if sym not in discovered_symbols:
-                            discovered_symbols.append(sym)
-                    vuln_snapshot["affected_symbols"] = list(discovered_symbols)
+        if precomputed_results is not None:
+            matching_providers = []
+            results = list(precomputed_results)
+            for res in results:
+                providers_executed.append(res.provider_id)
                 if res.raw_evidence:
                     ref = await self._artifacts.put_json(
                         {
-                            "provider_id": provider.provider_id,
+                            "provider_id": res.provider_id,
                             "vulnerability_id": vuln.node_id,
                             "evidence": res.raw_evidence,
                         }
                     )
                     if ref not in stored_refs:
                         stored_refs.append(ref)
-            except Exception as exc:
-                results.append(
-                    EnrichmentResult(
-                        provider_id=provider.provider_id,
-                        status=EnrichmentStatus.FAILED,
-                        notes=f"provider_error:{type(exc).__name__}:{exc}",
+        else:
+            # Ordered enrichment chaining: advisory providers (e.g. osv_live, cve_research) enrich
+            # affected_package & affected_symbols first so downstream reachability providers can
+            # immediately scan repositories for those discovered packages and symbols.
+            discovered_symbols: list[str] = []
+            for provider in matching_providers:
+                providers_executed.append(provider.provider_id)
+                request = EnrichmentRequest(
+                    vulnerability=dict(vuln_snapshot),
+                    service=service_dump,
+                    endpoints=endpoints_dump,
+                    deployments=deployments_dump,
+                    threat_models=threat_models_dump,
+                )
+                provider_t0 = time.perf_counter()
+                try:
+                    with self._telemetry.start_span(
+                        "enrichment.provider",
+                        attributes={"provider_id": provider.provider_id, "vuln_id": vuln.node_id},
+                    ):
+                        res = await provider.enrich(request)
+                    results.append(res)
+                    if res.affected_package and not vuln_snapshot.get("affected_package"):
+                        vuln_snapshot["affected_package"] = res.affected_package
+                    if res.affected_ecosystem and not vuln_snapshot.get("affected_ecosystem"):
+                        vuln_snapshot["affected_ecosystem"] = res.affected_ecosystem
+                    if res.affected_symbols:
+                        for sym in res.affected_symbols:
+                            if sym not in discovered_symbols:
+                                discovered_symbols.append(sym)
+                        vuln_snapshot["affected_symbols"] = list(discovered_symbols)
+                    if res.raw_evidence:
+                        ref = await self._artifacts.put_json(
+                            {
+                                "provider_id": provider.provider_id,
+                                "vulnerability_id": vuln.node_id,
+                                "evidence": res.raw_evidence,
+                            }
+                        )
+                        if ref not in stored_refs:
+                            stored_refs.append(ref)
+                except Exception as exc:
+                    results.append(
+                        EnrichmentResult(
+                            provider_id=provider.provider_id,
+                            status=EnrichmentStatus.FAILED,
+                            notes=f"provider_error:{type(exc).__name__}:{exc}",
+                        )
                     )
-                )
-            finally:
-                self._telemetry.metrics.observe_histogram(
-                    MetricNames.ENRICHMENT_PROVIDER_DURATION_MS,
-                    (time.perf_counter() - provider_t0) * 1000.0,
-                    tags={"provider_id": provider.provider_id},
-                )
+                finally:
+                    self._telemetry.metrics.observe_histogram(
+                        MetricNames.ENRICHMENT_PROVIDER_DURATION_MS,
+                        (time.perf_counter() - provider_t0) * 1000.0,
+                        tags={"provider_id": provider.provider_id},
+                    )
 
         # Deterministic applicability & merge rules
         merged_cwe = vuln.cwe_id

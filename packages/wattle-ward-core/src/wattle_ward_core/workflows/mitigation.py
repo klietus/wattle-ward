@@ -24,6 +24,7 @@ from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.verification import (
     BypassCheckRound,
     EvidenceBundle,
+    MitigationProposal,
     OracleSpec,
     ReplayResult,
     ShadowTelemetryDigest,
@@ -112,12 +113,29 @@ class MitigationSynthesisWorkflow:
         passed = (not any_exploit_matched) and (reg_exec.exit_code == 0)
         return passed, any_exploit_matched, reg_exec.exit_code
 
+    async def validate_and_shadow_proposal(
+        self,
+        vuln_id: str,
+        proposal: MitigationProposal,
+        *,
+        corpus_id: str = "prod-historical-corpus",
+        shadow_telemetry: ShadowTelemetryDigest | None = None,
+    ) -> MitigationOutcome:
+        """Deterministically validate, replay, and shadow-deploy an async agent's MitigationProposal."""
+        return await self.synthesize_and_shadow(
+            vuln_id,
+            corpus_id=corpus_id,
+            shadow_telemetry=shadow_telemetry,
+            precomputed_proposal=proposal,
+        )
+
     async def synthesize_and_shadow(
         self,
         vuln_id: str,
         *,
         corpus_id: str = "prod-historical-corpus",
         shadow_telemetry: ShadowTelemetryDigest | None = None,
+        precomputed_proposal: MitigationProposal | None = None,
     ) -> MitigationOutcome:
         raw_v = await self._graph.require_node(vuln_id)
         if not isinstance(raw_v, VulnerabilityNode):
@@ -148,7 +166,11 @@ class MitigationSynthesisWorkflow:
         if oracle.last_trace_ref and await self._artifacts.exists(oracle.last_trace_ref):
             trace_data = (await self._artifacts.get_bytes(oracle.last_trace_ref)).decode("utf-8")
 
-        proposal = await self._defense.synthesize_mitigation(vuln, oracle, repro_script, trace_data)
+        proposal = (
+            precomputed_proposal
+            if precomputed_proposal is not None
+            else await self._defense.synthesize_mitigation(vuln, oracle, repro_script, trace_data)
+        )
         mitigation_ref = await self._artifacts.put_bytes(
             proposal.mitigation_artifact.encode("utf-8")
         )

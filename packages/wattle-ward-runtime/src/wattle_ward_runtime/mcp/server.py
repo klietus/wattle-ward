@@ -1,4 +1,4 @@
-"""FastMCP server with --mode readonly (15 query/designer/dry-run tools) and --mode full (all 26 tools)."""
+"""FastMCP server with --mode readonly (17 query/designer/status tools) and --mode full (all 32 tools)."""
 
 from __future__ import annotations
 
@@ -8,10 +8,14 @@ from datetime import datetime
 from typing import Any, Literal, TypeVar
 
 from mcp.server.mcpserver import MCPServer
+from wattle_ward_core.domain.agent_tasks import AgentTaskReport
 from wattle_ward_core.domain.enums import (
+    AgentTaskKind,
+    AgentTaskStatus,
     EnforcementState,
     NodeType,
     ReproStatus,
+    WorkflowRunStatus,
 )
 from wattle_ward_core.domain.facts import FactEnvelope
 from wattle_ward_core.domain.governance import HITLAttestationToken
@@ -270,6 +274,50 @@ def build_mcp_server(
             container.inspect_fact_queue_status(dlq_limit=max(0, min(dlq_limit, 200))),
         )
 
+    @mcp.tool()
+    async def list_agent_tasks(
+        status: str | None = None,
+        task_kind: str | None = None,
+        subject_node_id: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Inspect durable AgentTaskQueue depths and tasks (pending/claimed/running/reported/verified)."""
+
+        async def _run() -> dict[str, Any]:
+            parsed_status = AgentTaskStatus(status) if status else None
+            parsed_kind = AgentTaskKind(task_kind) if task_kind else None
+            tasks = await container.agent_task_queue.list_tasks(
+                status=parsed_status,
+                task_kind=parsed_kind,
+                subject_node_id=subject_node_id,
+                limit=max(1, min(limit, 200)),
+            )
+            depth = await container.agent_task_queue.queue_depth()
+            return {"depth": depth, "tasks": [t.model_dump(mode="json") for t in tasks]}
+
+        return await _instrument("list_agent_tasks", _run())
+
+    @mcp.tool()
+    async def list_workflow_runs(
+        subject_node_id: str | None = None,
+        workflow_name: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Inspect durable WorkflowRunRecord status across sync and async agent-queued executions."""
+
+        async def _run() -> dict[str, Any]:
+            parsed_status = WorkflowRunStatus(status) if status else None
+            runs = await container.agent_task_queue.list_workflow_runs(
+                subject_node_id=subject_node_id,
+                workflow_name=workflow_name,
+                status=parsed_status,
+                limit=max(1, min(limit, 200)),
+            )
+            return {"runs": [r.model_dump(mode="json") for r in runs]}
+
+        return await _instrument("list_workflow_runs", _run())
+
     # ------------------------------------------------------------------
     # Full AppSec Operational & Governance Tools (ONLY in --mode full)
     # ------------------------------------------------------------------
@@ -450,5 +498,91 @@ def build_mcp_server(
                 return receipt.model_dump(mode="json")
 
             return await _instrument("rollback_rule_pack", _run())
+
+        @mcp.tool()
+        async def claim_agent_task(
+            agent_id: str,
+            task_kinds: list[str] | None = None,
+            lease_seconds: float = 120.0,
+            max_items: int = 1,
+        ) -> dict[str, Any]:
+            """Claim pending agent task(s) from AgentTaskQueue with exclusive lease & group cap."""
+
+            async def _run() -> dict[str, Any]:
+                parsed_kinds = [AgentTaskKind(k) for k in task_kinds] if task_kinds else None
+                claimed = await container.agent_task_coordinator.claim_next(
+                    agent_id=agent_id,
+                    task_kinds=parsed_kinds,
+                    lease_seconds=lease_seconds,
+                    max_items=max(1, min(max_items, 10)),
+                    max_in_flight_per_group=container.settings.agent_task_max_in_flight_per_group,
+                )
+                return {"claimed": [t.model_dump(mode="json") for t in claimed]}
+
+            return await _instrument("claim_agent_task", _run())
+
+        @mcp.tool()
+        async def heartbeat_agent_task(
+            task_id: str,
+            lease_id: str,
+            agent_id: str,
+            extend_lease_s: float = 60.0,
+            progress_message: str = "",
+            progress_pct: float | None = None,
+        ) -> dict[str, Any]:
+            """Extend an active agent task lease, update progress, and check cancel_requested."""
+
+            async def _run() -> dict[str, Any]:
+                resp = await container.agent_task_coordinator.heartbeat(
+                    task_id=task_id,
+                    lease_id=lease_id,
+                    agent_id=agent_id,
+                    extend_lease_s=extend_lease_s,
+                    progress_message=progress_message,
+                    progress_pct=progress_pct,
+                )
+                return resp.model_dump(mode="json")
+
+            return await _instrument("heartbeat_agent_task", _run())
+
+        @mcp.tool()
+        async def report_agent_task_result(
+            task_id: str,
+            agent_id: str,
+            status: str = "succeeded",
+            payload: dict[str, Any] | None = None,
+            lease_id: str | None = None,
+            callback_token: str | None = None,
+            error_message: str = "",
+        ) -> dict[str, Any]:
+            """Submit a typed untrusted agent proposal report for deterministic verification."""
+
+            async def _run() -> dict[str, Any]:
+                report = AgentTaskReport.model_validate(
+                    {
+                        "task_id": task_id,
+                        "lease_id": lease_id,
+                        "agent_id": agent_id,
+                        "status": status,
+                        "payload": payload or {},
+                        "error_message": error_message,
+                    }
+                )
+                task, fact = await container.agent_task_coordinator.submit_report(
+                    report,
+                    callback_token=callback_token,
+                    verify_token=True,
+                )
+                if container.settings.watchers_auto_reconcile:
+                    await container.fact_reconciler.drain_queue(consumer_id="mcp-agent-report")
+                latest = await container.agent_task_queue.get_task(task.task_id) or task
+                run = await container.agent_task_queue.get_workflow_run(latest.run_id)
+                return {
+                    "task": latest.model_dump(mode="json"),
+                    "workflow_run": run.model_dump(mode="json") if run else None,
+                    "fact_id": fact.fact_id,
+                }
+
+            return await _instrument("report_agent_task_result", _run())
 
     return mcp

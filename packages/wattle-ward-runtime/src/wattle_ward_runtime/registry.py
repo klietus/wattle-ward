@@ -5,6 +5,7 @@ from __future__ import annotations
 from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
 
+from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
@@ -227,6 +228,11 @@ class ProviderRegistry:
         provider = self.get_adapter_provider(provider_name)
         store: SchedulerLeaseStore = provider.build_scheduler_lease_store(config)
         return store
+
+    def build_agent_task_queue(self, provider_name: str, config: dict[str, Any]) -> AgentTaskQueue:
+        provider = self.get_adapter_provider(provider_name)
+        queue: AgentTaskQueue = provider.build_agent_task_queue(config)
+        return queue
 
     def build_polling_watchers(
         self,

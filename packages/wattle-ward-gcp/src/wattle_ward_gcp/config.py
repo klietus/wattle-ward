@@ -26,3 +26,4 @@ class GCPAdapterConfig(BaseModel):
     pubsub_fact_dlq_topic: str = ""
     gcs_rules_prefix: str = "rules"
     firestore_leases_collection: str = "scheduler_leases"
+    firestore_agent_tasks_collection: str = "agent_tasks"

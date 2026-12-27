@@ -28,6 +28,7 @@ from wattle_ward_core.governance.circuit_breaker import (
 )
 from wattle_ward_core.governance.rollback import ZeroAuthRollbackEngine
 from wattle_ward_core.ingestion.gate import FeedDecisionGateEngine
+from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import RepoInspector
@@ -50,6 +51,10 @@ from wattle_ward_core.rules.reconciler import FactReconciler
 from wattle_ward_core.scheduler.coordinator import (
     DistributedWorkerCoordinator,
     ScheduledJobSpec,
+)
+from wattle_ward_core.services.agent_tasks import (
+    WORKFLOW_TO_TASK_KIND,
+    AgentTaskCoordinator,
 )
 from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
 from wattle_ward_core.services.graph_service import SymbolicGraphService
@@ -199,6 +204,9 @@ class WattleWardContainer:
         self.scheduler_lease_store: SchedulerLeaseStore = self.registry.build_scheduler_lease_store(
             self.settings.scheduler_lease_backend, cfg
         )
+        self.agent_task_queue: AgentTaskQueue = self.registry.build_agent_task_queue(
+            self.settings.agent_task_queue_backend, cfg
+        )
 
         self.decision_model: CalibratedDecisionModel = (
             decision_model_override
@@ -324,6 +332,20 @@ class WattleWardContainer:
             telemetry=self.telemetry,
         )
 
+        # Durable Agent Task Coordinator & Workflow Run Status
+        self.agent_task_coordinator = AgentTaskCoordinator(
+            task_queue=self.agent_task_queue,
+            fact_queue=self.fact_queue,
+            graph_service=self.graph_service,
+            artifacts=self.artifact_store,
+            enrichment_workflow=self.enrichment_workflow,
+            verification_workflow=self.verification_workflow,
+            mitigation_workflow=self.mitigation_workflow,
+            remediation_workflow=self.remediation_workflow,
+            environment_resolver=self.environment_resolver,
+            telemetry=self.telemetry,
+        )
+
         # Symbolic Rules Engine, Designer, Dry-Run Evaluator, FIFO Reconciler & Rule Governance
         self.rule_evaluator = SymbolicRuleEvaluator()
         self.rule_designer = RuleDesignerService()
@@ -343,6 +365,7 @@ class WattleWardContainer:
                 if self.settings.enable_reactive_workflows
                 else None
             ),
+            agent_report_handler=self.agent_task_coordinator.process_reported_task,
             telemetry=self.telemetry,
         )
         self.rule_governance = RulePackGovernanceService(
@@ -423,25 +446,64 @@ class WattleWardContainer:
         self._started = False
 
     async def _dispatch_reconciler_workflow(self, trigger: EffectiveWorkflowTrigger) -> None:
-        """Route symbolic rule workflow intents to their deterministic Wattle Ward workflows."""
+        """Route symbolic rule workflow intents to sync tracked runs or durable async AgentTaskQueue."""
         wf = trigger.workflow
         target = trigger.target_node_id
+
+        if self.settings.workflow_execution_mode == "async_queue" and wf in WORKFLOW_TO_TASK_KIND:
+            await self.agent_task_coordinator.dispatch_workflow_task(
+                workflow_name=wf,
+                subject_node_id=target,
+                triggering_rule_id=trigger.rule_id,
+            )
+            return
+
         if wf == "enrichment":
-            await self.enrichment_workflow.enrich_vulnerability(target)
+            await self.agent_task_coordinator.execute_sync_tracked_workflow(
+                workflow_name=wf,
+                subject_node_id=target,
+                triggering_rule_id=trigger.rule_id,
+                coro_factory=lambda: self.enrichment_workflow.enrich_vulnerability(target),
+            )
         elif wf == "two_stage_verification":
-            await self.verification_workflow.execute(target)
+            await self.agent_task_coordinator.execute_sync_tracked_workflow(
+                workflow_name=wf,
+                subject_node_id=target,
+                triggering_rule_id=trigger.rule_id,
+                coro_factory=lambda: self.verification_workflow.execute(target),
+            )
         elif wf == "mitigation_synthesis":
-            await self.mitigation_workflow.synthesize_and_shadow(target)
+            await self.agent_task_coordinator.execute_sync_tracked_workflow(
+                workflow_name=wf,
+                subject_node_id=target,
+                triggering_rule_id=trigger.rule_id,
+                coro_factory=lambda: self.mitigation_workflow.synthesize_and_shadow(target),
+            )
         elif wf == "code_remediation":
-            await self.remediation_workflow.generate_and_verify_patch(target)
+            await self.agent_task_coordinator.execute_sync_tracked_workflow(
+                workflow_name=wf,
+                subject_node_id=target,
+                triggering_rule_id=trigger.rule_id,
+                coro_factory=lambda: self.remediation_workflow.generate_and_verify_patch(target),
+            )
         elif wf == "naked_repro_gate":
-            await self.naked_repro_workflow.evaluate_merged_pr(target)
+            await self.agent_task_coordinator.execute_sync_tracked_workflow(
+                workflow_name=wf,
+                subject_node_id=target,
+                triggering_rule_id=trigger.rule_id,
+                coro_factory=lambda: self.naked_repro_workflow.evaluate_merged_pr(target),
+            )
         elif wf == "regression_gate":
             dep = await self.graph_service.get_node(target)
             if isinstance(dep, DeploymentNode) and dep.image_digest:
-                await self.regression_gate_workflow.evaluate_release_candidate(
-                    service_id=dep.service_id,
-                    candidate_image_digest=dep.image_digest,
+                await self.agent_task_coordinator.execute_sync_tracked_workflow(
+                    workflow_name=wf,
+                    subject_node_id=target,
+                    triggering_rule_id=trigger.rule_id,
+                    coro_factory=lambda: self.regression_gate_workflow.evaluate_release_candidate(
+                        service_id=dep.service_id,
+                        candidate_image_digest=dep.image_digest,
+                    ),
                 )
         elif wf == "re_score":
             node = await self.graph_service.get_node(target)
@@ -483,6 +545,10 @@ class WattleWardContainer:
         async def _replay_outbox() -> int:
             return await self.graph_service.replay_unpublished_events()
 
+        async def _reap_agent_tasks() -> int:
+            reaped = await self.agent_task_coordinator.reap_expired_tasks()
+            return len(reaped)
+
         # Horizontal job (singleton=False): every reconciler worker consumes partitions in parallel
         self.worker_coordinator.register_job(
             ScheduledJobSpec(
@@ -518,6 +584,17 @@ class WattleWardContainer:
             ),
             _replay_outbox,
         )
+        self.worker_coordinator.register_job(
+            ScheduledJobSpec(
+                job_id="agent_task_reaper",
+                role="maintenance",
+                interval_seconds=self.settings.agent_task_reap_interval_s,
+                lease_ttl_seconds=max(self.settings.agent_task_reap_interval_s * 2.0, 30.0),
+                singleton=True,
+                description="Reap expired agent task leases and update durable workflow runs",
+            ),
+            _reap_agent_tasks,
+        )
         for watcher in self.polling_watchers:
             self.worker_coordinator.register_polling_watcher(watcher)
 
@@ -528,6 +605,7 @@ class WattleWardContainer:
             await self.gate_state_store.initialize()
             await self.fact_queue.initialize()
             await self.scheduler_lease_store.initialize()
+            await self.agent_task_queue.initialize()
             if self.settings.preload_default_rules:
                 await preload_default_rule_packs(self.rule_set_provider)
             self._started = True
@@ -536,6 +614,7 @@ class WattleWardContainer:
         if self._started:
             self.telemetry.flush()
             self.telemetry.close()
+            await self.agent_task_queue.close()
             await self.scheduler_lease_store.close()
             await self.fact_queue.close()
             await self.gate_state_store.close()

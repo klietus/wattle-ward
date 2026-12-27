@@ -95,7 +95,42 @@ class FactType(StrEnum):
     TICKET_OBSERVED = "ticket_observed"
     CONTROL_TELEMETRY_OBSERVED = "control_telemetry_observed"
     VULNERABILITY_OBSERVED = "vulnerability_observed"
+    AGENT_TASK_REPORTED = "agent_task_reported"
     DERIVED_FACT = "derived_fact"
+
+
+class AgentTaskKind(StrEnum):
+    """Typed task categories dispatched from deterministic workflows to unprivileged agents."""
+
+    ENRICH_FINDING = "enrich_finding"
+    SYNTHESIZE_REPRODUCTION = "synthesize_reproduction"
+    SYNTHESIZE_MITIGATION = "synthesize_mitigation"
+    SYNTHESIZE_PATCH = "synthesize_patch"
+
+
+class AgentTaskStatus(StrEnum):
+    """Lifecycle states for durable asynchronous agent tasks."""
+
+    PENDING = "pending"
+    CLAIMED = "claimed"
+    RUNNING = "running"
+    REPORTED = "reported"
+    VERIFIED = "verified"
+    REJECTED = "rejected"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+class WorkflowRunStatus(StrEnum):
+    """Durable workflow run status persisted across worker restarts."""
+
+    PENDING = "pending"
+    AWAITING_AGENT = "awaiting_agent"
+    VERIFYING = "verifying"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class RulePackState(StrEnum):

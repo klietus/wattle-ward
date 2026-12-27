@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from wattle_ward_aws.cloudwatch_metrics import CloudWatchMetricsProvider
 from wattle_ward_aws.config import AWSAdapterConfig
+from wattle_ward_aws.dynamodb_agent_tasks import DynamoDBAgentTaskQueue
 from wattle_ward_aws.dynamodb_ledger import DynamoDBGateStateStore, DynamoDBLedgerStore
 from wattle_ward_aws.dynamodb_scheduler_lease import DynamoDBSchedulerLeaseStore
 from wattle_ward_aws.neptune_graph import NeptuneGraphStore
@@ -27,6 +28,7 @@ from wattle_ward_aws.s3_cas import S3ObjectLockArtifactStore
 from wattle_ward_aws.s3_rule_store import S3RuleSetProvider
 from wattle_ward_aws.sqs_fact_queue import SQSFIFOFactQueue
 from wattle_ward_contracts import (
+    AgentTaskQueueContractSuite,
     ArtifactStoreContractSuite,
     EdgeEnforcerContractSuite,
     EventBusContractSuite,
@@ -40,6 +42,7 @@ from wattle_ward_contracts import (
     SandboxRunnerContractSuite,
     SchedulerLeaseStoreContractSuite,
 )
+from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.execution import SandboxRunner
@@ -53,6 +56,7 @@ from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVeri
 from wattle_ward_core.ports.telemetry import MetricsProvider
 from wattle_ward_gcp.cloud_monitoring_metrics import CloudMonitoringMetricsProvider
 from wattle_ward_gcp.config import GCPAdapterConfig
+from wattle_ward_gcp.firestore_agent_tasks import FirestoreAgentTaskQueue
 from wattle_ward_gcp.firestore_ledger import FirestoreGateStateStore, FirestoreLedgerStore
 from wattle_ward_gcp.firestore_scheduler_lease import FirestoreSchedulerLeaseStore
 from wattle_ward_gcp.gcs_cas import GCSWormArtifactStore
@@ -1017,3 +1021,44 @@ class TestGCPFirestoreSchedulerLeaseContract(SchedulerLeaseStoreContractSuite):
         await store.initialize()
         yield store
         await store.close()
+
+
+class _FakeDynamoDBKVClient:
+    """Minimal boto3 DynamoDB client double supporting pk/sk get_item, put_item, scan."""
+
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def get_item(self, *, TableName: str, Key: dict[str, Any]) -> dict[str, Any]:
+        del TableName
+        key = (str(Key["pk"]["S"]), str(Key["sk"]["S"]))
+        item = self.items.get(key)
+        return {"Item": dict(item)} if item is not None else {}
+
+    def put_item(self, *, TableName: str, Item: dict[str, Any]) -> dict[str, Any]:
+        del TableName
+        key = (str(Item["pk"]["S"]), str(Item["sk"]["S"]))
+        self.items[key] = dict(Item)
+        return {}
+
+    def scan(self, *, TableName: str, **kwargs: Any) -> dict[str, Any]:
+        del TableName, kwargs
+        return {"Items": [dict(v) for v in self.items.values()]}
+
+
+class TestAWSDynamoDBAgentTaskQueueContract(AgentTaskQueueContractSuite):
+    @pytest.fixture
+    async def task_queue(self) -> AsyncIterator[AgentTaskQueue]:
+        queue = DynamoDBAgentTaskQueue(AWSAdapterConfig(), client=_FakeDynamoDBKVClient())
+        await queue.initialize()
+        yield queue
+        await queue.close()
+
+
+class TestGCPFirestoreAgentTaskQueueContract(AgentTaskQueueContractSuite):
+    @pytest.fixture
+    async def task_queue(self) -> AsyncIterator[AgentTaskQueue]:
+        queue = FirestoreAgentTaskQueue(GCPAdapterConfig(), client=FakeFirestoreClient())
+        await queue.initialize()
+        yield queue
+        await queue.close()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.execution import SandboxRunner
@@ -18,6 +19,7 @@ from wattle_ward_core.ports.telemetry import MetricsProvider
 
 from wattle_ward_gcp.cloud_monitoring_metrics import CloudMonitoringMetricsProvider
 from wattle_ward_gcp.config import GCPAdapterConfig
+from wattle_ward_gcp.firestore_agent_tasks import FirestoreAgentTaskQueue
 from wattle_ward_gcp.firestore_ledger import FirestoreGateStateStore, FirestoreLedgerStore
 from wattle_ward_gcp.firestore_scheduler_lease import FirestoreSchedulerLeaseStore
 from wattle_ward_gcp.gcs_cas import GCSWormArtifactStore
@@ -76,3 +78,6 @@ class GCPAdapterProvider:
 
     def build_scheduler_lease_store(self, config: dict[str, Any]) -> SchedulerLeaseStore:
         return FirestoreSchedulerLeaseStore(self._cfg(config))
+
+    def build_agent_task_queue(self, config: dict[str, Any]) -> AgentTaskQueue:
+        return FirestoreAgentTaskQueue(self._cfg(config))

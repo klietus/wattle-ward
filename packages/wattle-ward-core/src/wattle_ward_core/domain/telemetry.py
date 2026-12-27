@@ -77,6 +77,14 @@ class MetricNames:
     SCHEDULER_JOB_DURATION_MS = "wattle_ward.scheduler.job_duration_ms"
     WATCHER_FACTS_EMITTED_TOTAL = "wattle_ward.watcher.facts_emitted_total"
 
+    # Durable Agent Task Queue & Workflow Runs
+    AGENT_TASKS_ENQUEUED_TOTAL = "wattle_ward.agent_tasks.enqueued_total"
+    AGENT_TASKS_CLAIMED_TOTAL = "wattle_ward.agent_tasks.claimed_total"
+    AGENT_TASKS_REPORTED_TOTAL = "wattle_ward.agent_tasks.reported_total"
+    AGENT_TASKS_REAPED_TOTAL = "wattle_ward.agent_tasks.reaped_total"
+    AGENT_TASK_DURATION_MS = "wattle_ward.agent_tasks.duration_ms"
+    WORKFLOW_RUNS_TOTAL = "wattle_ward.workflow_runs.total"
+
 
 class MetricSample(BaseModel):
     """Single counter or gauge series value."""

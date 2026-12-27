@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
@@ -76,6 +77,7 @@ from wattle_ward_local.sidecar_agents import (
     DecepticonSynthesisAgent,
     SidecarAgentConfig,
 )
+from wattle_ward_local.sqlite_agent_tasks import SQLiteAgentTaskQueue
 from wattle_ward_local.sqlite_fact_queue import SQLiteFIFOFactQueue
 from wattle_ward_local.sqlite_gate_state import SQLiteGateStateStore
 from wattle_ward_local.sqlite_graph import SQLiteGraphStore
@@ -142,6 +144,9 @@ class LocalAdapterProvider:
 
     def build_scheduler_lease_store(self, config: dict[str, Any]) -> SchedulerLeaseStore:
         return SQLiteSchedulerLeaseStore(self._get_shared_db(config))
+
+    def build_agent_task_queue(self, config: dict[str, Any]) -> AgentTaskQueue:
+        return SQLiteAgentTaskQueue(self._get_shared_db(config))
 
     def _build_cartography_config(self, config: dict[str, Any]) -> CartographyConfig:
         return CartographyConfig(

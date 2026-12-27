@@ -17,6 +17,7 @@ from wattle_ward_core.domain.enums import (
     RuleActionType,
 )
 from wattle_ward_core.domain.facts import (
+    AgentTaskReportedFactPayload,
     ApplicationFactPayload,
     ControlTelemetryFactPayload,
     DeploymentFactPayload,
@@ -61,6 +62,7 @@ from wattle_ward_core.services.inheritance import PRContextInheritanceService
 from wattle_ward_core.services.lineage import LineageService
 
 WorkflowDispatcher = Callable[[EffectiveWorkflowTrigger], Awaitable[None]]
+AgentReportHandler = Callable[[FactEnvelope], Awaitable[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,7 @@ class FactReconciler:
         rule_provider: RuleSetProvider,
         evaluator: SymbolicRuleEvaluator | None = None,
         workflow_dispatcher: WorkflowDispatcher | None = None,
+        agent_report_handler: AgentReportHandler | None = None,
         telemetry: TelemetryProvider | None = None,
         max_attempts: int = 5,
     ) -> None:
@@ -97,6 +100,7 @@ class FactReconciler:
         self._rules = rule_provider
         self._evaluator = evaluator or SymbolicRuleEvaluator()
         self._dispatcher = workflow_dispatcher
+        self._agent_report_handler = agent_report_handler
         self._telemetry: TelemetryProvider = telemetry or NoopTelemetryProvider()
         self._max_attempts = max_attempts
         self._shadow_diffs: list[RulePackShadowDiff] = []
@@ -569,6 +573,14 @@ class FactReconciler:
                             target_id=p.affected_service,
                             mutator=MutatorPrincipal.INTAKE_AGENT,
                         )
+        elif isinstance(p, AgentTaskReportedFactPayload):
+            details["agent_task_id"] = p.task_id
+            details["workflow_run_id"] = p.run_id
+            details["report_status"] = p.report_status
+            if self._agent_report_handler is not None:
+                report_outcome = await self._agent_report_handler(fact)
+                details["agent_report_outcome"] = report_outcome
+                saved = await self._graph.get_node(fact.subject_node_id)
 
         new_state = (
             saved.model_dump(mode="json", exclude=set(VOLATILE_NODE_FIELDS))

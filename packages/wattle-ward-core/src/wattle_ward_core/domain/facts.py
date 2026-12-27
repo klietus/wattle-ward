@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from wattle_ward_core.domain.canonical import sha256_canonical
 from wattle_ward_core.domain.enums import (
+    AgentTaskKind,
     DataSensitivity,
     EnrichmentStatus,
     EnvironmentKind,
@@ -212,6 +213,19 @@ class VulnerabilityFactPayload(BaseModel):
     repro_status: ReproStatus = ReproStatus.UNVERIFIED
 
 
+class AgentTaskReportedFactPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    fact_kind: Literal["agent_task_reported"] = "agent_task_reported"
+    task_id: str
+    run_id: str
+    task_kind: AgentTaskKind
+    agent_id: str
+    report_status: str
+    result_artifact_ref: str
+    error_message: str = ""
+
+
 class DerivedFactPayload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -234,6 +248,7 @@ FactPayload = Annotated[
     | TicketFactPayload
     | ControlTelemetryFactPayload
     | VulnerabilityFactPayload
+    | AgentTaskReportedFactPayload
     | DerivedFactPayload,
     Field(discriminator="fact_kind"),
 ]
