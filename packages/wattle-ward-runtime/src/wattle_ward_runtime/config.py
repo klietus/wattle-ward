@@ -141,6 +141,38 @@ class WattleWardSettings(BaseSettings):
     serve_background_loops: bool = True
     serve_background_interval_s: float = Field(default=5.0, ge=0.1, le=300.0)
 
+    # AuthN / AuthZ (OAuth2/OIDC -> short-lived EdDSA System JWTs)
+    auth_enabled: bool | None = None
+    auth_backend: str = "local"
+    jwt_issuer: str = "wattle-ward"
+    jwt_audience: str = "wattle-ward-api"
+    jwt_access_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    jwt_refresh_ttl_seconds: int = Field(default=604_800, ge=300, le=2_592_000)
+    jwt_key_path: str | None = None
+    oauth_provider: str = "oidc"
+    oauth_issuer: str | None = None
+    oauth_audience: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = None
+    oauth_authorize_url: str | None = None
+    oauth_token_url: str | None = None
+    oauth_userinfo_url: str | None = None
+    oauth_introspection_url: str | None = None
+    oauth_jwks_url: str | None = None
+    oauth_allow_dev_tokens: bool = False
+    oauth_default_role: str = "viewer"
+    oauth_admin_groups: str = "wattle-admin,security-admins"
+    oauth_appsec_groups: str = "wattle-appsec,appsec"
+    oauth_operator_groups: str = "wattle-operator,sre,ops"
+    oauth_responder_groups: str = "wattle-responder,soc,oncall"
+    oauth_agent_groups: str = "wattle-agent,automation-agents"
+
+    def is_auth_enabled(self) -> bool:
+        """Fail-closed outside WATTLE_ENV=dev unless explicitly overridden."""
+        if self.auth_enabled is not None:
+            return self.auth_enabled
+        return self.env != "dev"
+
     def to_adapter_config(self) -> dict[str, Any]:
         return {
             "data_dir": self.data_dir,
@@ -213,6 +245,22 @@ class WattleWardSettings(BaseSettings):
             "cartography_neo4j_token": self.cartography_neo4j_token,
             "cartography_poll_interval_s": self.cartography_poll_interval_s,
             "cartography_timeout_s": self.cartography_timeout_s,
+            "jwt_issuer": self.jwt_issuer,
+            "jwt_audience": self.jwt_audience,
+            "jwt_access_ttl_seconds": self.jwt_access_ttl_seconds,
+            "jwt_refresh_ttl_seconds": self.jwt_refresh_ttl_seconds,
+            "jwt_key_path": self.jwt_key_path,
+            "oauth_provider": self.oauth_provider,
+            "oauth_issuer": self.oauth_issuer,
+            "oauth_audience": self.oauth_audience,
+            "oauth_client_id": self.oauth_client_id,
+            "oauth_client_secret": self.oauth_client_secret,
+            "oauth_authorize_url": self.oauth_authorize_url,
+            "oauth_token_url": self.oauth_token_url,
+            "oauth_userinfo_url": self.oauth_userinfo_url,
+            "oauth_introspection_url": self.oauth_introspection_url,
+            "oauth_jwks_url": self.oauth_jwks_url,
+            "oauth_allow_dev_tokens": (self.oauth_allow_dev_tokens and self.env == "dev"),
         }
 
     def k8s_namespace_list(self) -> list[str]:

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from wattle_ward_core.domain.auth import Role, permissions_for_roles
 from wattle_ward_core.domain.enums import EnforcementState, VulnerabilitySourceType
 from wattle_ward_core.domain.verification import ShadowTelemetryDigest
 from wattle_ward_local.ed25519_keys import generate_ed25519_keypair
@@ -96,10 +97,18 @@ async def test_fastapi_hmac_webhooks_ci_gate_and_zero_auth_rollback(tmp_path: Pa
                 )
                 assert r.status_code == 200
 
-            metrics_resp = await client.get("/gates/metrics")
+            # Mint an authenticated System JWT for prod control-plane endpoints
+            admin_pair = await container.system_token_service.issue_token_pair(
+                subject="sec-ops@infra.internal",
+                roles=[Role.ADMIN],
+                permissions=permissions_for_roles([Role.ADMIN]),
+            )
+            auth_headers = {"Authorization": f"Bearer {admin_pair.access_token}"}
+
+            metrics_resp = await client.get("/gates/metrics", headers=auth_headers)
             assert metrics_resp.status_code == 200
             assert len(metrics_resp.json()) >= 1
-            assert (await client.post("/gates/flush")).status_code == 200
+            assert (await client.post("/gates/flush", headers=auth_headers)).status_code == 200
 
             # Verify, shadow, and Ed25519 enforce a control, then trigger ZERO-AUTH rollback!
             await container.verification_workflow.execute(vuln_id)
@@ -140,17 +149,26 @@ async def test_fastapi_hmac_webhooks_ci_gate_and_zero_auth_rollback(tmp_path: Pa
             )
             assert ctrl_resp.status_code == 200
 
-            # Emergency rollback requires ZERO auth headers even in prod mode!
+            # Emergency rollback is strictly behind AuthN (401 unauthenticated, 200 authenticated)!
+            unauth_rb = await client.post(
+                f"/emergency/rollback/{vuln_id}",
+                json={"reason": "unauth_attempt"},
+            )
+            assert unauth_rb.status_code == 401
+
             rb_resp = await client.post(
                 f"/emergency/rollback/{vuln_id}",
+                headers=auth_headers,
                 json={"reason": "5xx_spike"},
             )
             assert rb_resp.status_code == 200
             assert rb_resp.json()["within_slo"] is True
+            assert rb_resp.json()["trigger_source"] == "auth_http:sec-ops@infra.internal"
 
             # CI Regression Gate endpoint
             ci_resp = await client.post(
                 "/ci/regression-gate",
+                headers=auth_headers,
                 json={
                     "service_id": "svc:api",
                     "candidate_image_digest": "img:api:patched-v2",
@@ -160,25 +178,31 @@ async def test_fastapi_hmac_webhooks_ci_gate_and_zero_auth_rollback(tmp_path: Pa
             assert ci_resp.json()["passed"] is True
 
             # Dependency reachability query endpoint
-            reach_resp = await client.get("/reachability/dependency?package=pyyaml&symbols=load")
+            reach_resp = await client.get(
+                "/reachability/dependency?package=pyyaml&symbols=load",
+                headers=auth_headers,
+            )
             assert reach_resp.status_code == 200
             assert reach_resp.json()["package_name"] == "pyyaml"
 
             # Prometheus /metrics and JSON /telemetry/snapshot endpoints
-            prom_resp = await client.get("/metrics")
+            prom_resp = await client.get("/metrics", headers=auth_headers)
             assert prom_resp.status_code == 200
             assert "text/plain" in prom_resp.headers["content-type"]
             assert "wattle_ward_http_requests_total" in prom_resp.text
             assert "wattle_ward_rollback_duration_ms_count" in prom_resp.text
 
-            tel_resp = await client.get("/telemetry/snapshot?limit=20")
+            tel_resp = await client.get("/telemetry/snapshot?limit=20", headers=auth_headers)
             assert tel_resp.status_code == 200
             tel_body = tel_resp.json()
             assert tel_body["metrics"]["provider_id"] == "local"
             assert len(tel_body["recent_spans"]) >= 1
 
             # Multi-environment application lookup endpoint
-            app_env_resp = await client.get("/applications/app:checkout/environments")
+            app_env_resp = await client.get(
+                "/applications/app:checkout/environments",
+                headers=auth_headers,
+            )
             assert app_env_resp.status_code == 200
             assert app_env_resp.json()["application_id"] == "app:checkout"
 

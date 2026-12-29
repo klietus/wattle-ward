@@ -24,11 +24,13 @@ from wattle_ward_contracts import (
     RuleSetProviderContractSuite,
     SandboxRunnerContractSuite,
     SchedulerLeaseStoreContractSuite,
+    SystemTokenServiceContractSuite,
     TelemetryProviderContractSuite,
     TrafficReplayEngineContractSuite,
 )
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
+from wattle_ward_core.ports.auth import SystemTokenService
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import SandboxRunner, TrafficReplayEngine
@@ -62,6 +64,7 @@ from wattle_ward_local.llm_agents import (
     OpenAICompatibleLLMClient,
 )
 from wattle_ward_local.local_cas import LocalCASArtifactStore
+from wattle_ward_local.local_jwt import Ed25519SystemTokenService
 from wattle_ward_local.memory_bus import InMemoryAsyncEventBus
 from wattle_ward_local.memory_enforcer import InMemoryEdgeEnforcer
 from wattle_ward_local.mock_agents import LocalTrafficReplayEngine
@@ -398,3 +401,15 @@ class TestLocalAgentTaskQueueContract(AgentTaskQueueContractSuite):
         await queue.initialize()
         yield queue
         await queue.close()
+
+
+class TestLocalEd25519SystemTokenServiceContract(SystemTokenServiceContractSuite):
+    @pytest.fixture
+    async def token_service(self, tmp_path: Path) -> AsyncIterator[SystemTokenService]:
+        svc = Ed25519SystemTokenService(
+            SharedSQLiteDatabase(tmp_path / "auth.db"),
+            key_path=tmp_path / "jwt_ed25519.pem",
+        )
+        await svc.initialize()
+        yield svc
+        await svc.close()

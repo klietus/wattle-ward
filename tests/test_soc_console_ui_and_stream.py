@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import httpx
+from wattle_ward_core.domain.auth import Role, permissions_for_roles
 from wattle_ward_core.domain.enums import (
     MutatorPrincipal,
     VulnerabilitySourceType,
@@ -47,8 +48,19 @@ async def test_soc_console_html_assets_and_prod_simulation_guard(tmp_path: Path)
             assert (await client.get("/soc/assets/missing.js")).status_code == 404
             assert (await client.get("/soc/assets/..%2F__init__.py")).status_code in {400, 404}
 
-            # Live simulation MUST be disabled in prod mode
-            sim_denied = await client.post("/api/soc/simulate", json={"step_delay_ms": 0})
+            # Live simulation MUST reject unauthenticated (401) and remain disabled in prod (403)
+            sim_unauth = await client.post("/api/soc/simulate", json={"step_delay_ms": 0})
+            assert sim_unauth.status_code == 401
+            admin_pair = await container.system_token_service.issue_token_pair(
+                subject="soc-admin@corp.internal",
+                roles=[Role.ADMIN],
+                permissions=permissions_for_roles([Role.ADMIN]),
+            )
+            sim_denied = await client.post(
+                "/api/soc/simulate",
+                headers={"Authorization": f"Bearer {admin_pair.access_token}"},
+                json={"step_delay_ms": 0},
+            )
             assert sim_denied.status_code == 403
 
 

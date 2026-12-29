@@ -69,7 +69,7 @@ docker build -t wattle-ward:local .
 # 1. End-to-end local walkthrough (ephemeral, zero external dependencies)
 docker run --rm wattle-ward:local demo
 
-# 2. HTTP Control Plane (webhooks, calibrated feed gates, CI gate, zero-auth rollback)
+# 2. HTTP Control Plane (webhooks, calibrated feed gates, OAuth/JWT AuthN+RBAC, CI gate, AuthN-gated rollback)
 docker run -d --name wattle-ward-api \
   -p 8000:8000 \
   -v wattle_data:/data \
@@ -108,8 +108,8 @@ docker run --rm -v wattle_data:/data wattle-ward:local \
 
 Wattle Ward ships with an official MCP server (`MCPServer`) supporting two privilege levels:
 
-- **`--mode readonly` (15 tools)**: Safe for all developers and read-only agents (blast radius, compensating controls, deployment lineage, reasoning traces, posture changelog, unresolved queue, evidence bundle read, AST/GitHub dependency reachability, telemetry snapshot, multi-app environment listing, plus read-only rule designer, pack inspection, side-effect-free live-graph dry-run evaluation, and FIFO fact queue inspection).
-- **`--mode full` (26 tools)**: For AppSec operators (adds `dispatch_enrichment`, `dispatch_reproduction`, `request_enforcement_token`, `submit_attestation`, zero-auth `abort_mitigation_rollback`, and all 6 rule governance tools: `propose_rule_pack`, `validate_rule_pack_proposal`, `deploy_shadow_rule_pack`, `request_rule_promotion_challenge`, Ed25519 `promote_rule_pack`, and zero-auth `rollback_rule_pack`).
+- **`--mode readonly` (17 tools)**: Safe for all developers and read-only agents (blast radius, compensating controls, deployment lineage, reasoning traces, posture changelog, unresolved queue, evidence bundle read, AST/GitHub dependency reachability, telemetry snapshot, multi-app environment listing, read-only rule designer, pack inspection, side-effect-free live-graph dry-run evaluation, FIFO fact queue inspection, plus durable agent task & workflow run status inspection).
+- **`--mode full` (32 tools)**: For AppSec operators and agent workers (adds `dispatch_enrichment`, `dispatch_reproduction`, `compile_evidence_bundle`, `request_enforcement_token`, `submit_attestation`, instant `abort_mitigation_rollback`, all 6 rule governance tools: `propose_rule_pack`, `validate_rule_pack_proposal`, `deploy_shadow_rule_pack`, `request_rule_promotion_challenge`, Ed25519 `promote_rule_pack`, instant `rollback_rule_pack`, plus async agent task worker tools `claim_agent_task`, `heartbeat_agent_task`, and `report_agent_task_result`).
 
 ### Example MCP Client Configuration (`stdio`)
 

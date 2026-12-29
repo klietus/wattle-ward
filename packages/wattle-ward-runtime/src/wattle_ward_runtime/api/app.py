@@ -12,9 +12,15 @@ from typing import Any
 
 import uuid6
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from wattle_ward_core.domain.agent_tasks import AgentCostTelemetry, AgentTaskReport
+from wattle_ward_core.domain.auth import (
+    AuthPrincipal,
+    OAuthTokenExchangeRequest,
+    RefreshTokenRequest,
+    RevokeTokenRequest,
+)
 from wattle_ward_core.domain.enums import (
     AgentTaskKind,
     AgentTaskStatus,
@@ -22,6 +28,8 @@ from wattle_ward_core.domain.enums import (
 )
 from wattle_ward_core.domain.errors import (
     AttestationVerificationError,
+    AuthenticationError,
+    AuthorizationError,
     NodeNotFoundError,
     UnauthorizedMutationError,
     WattleWardError,
@@ -36,7 +44,12 @@ from wattle_ward_core.domain.rules import (
 from wattle_ward_core.domain.telemetry import MetricNames
 from wattle_ward_core.domain.verification import ShadowTelemetryDigest
 
-from wattle_ward_runtime.api.auth import verify_webhook_signature
+from wattle_ward_runtime.api.auth import (
+    SECURITY_RESPONSE_HEADERS,
+    extract_bearer_token,
+    resolve_route_policy,
+    verify_webhook_signature,
+)
 from wattle_ward_runtime.config import WattleWardSettings
 from wattle_ward_runtime.container import WattleWardContainer
 from wattle_ward_runtime.soc import (
@@ -209,6 +222,67 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.container = active_container
+
+    @app.middleware("http")
+    async def auth_and_security_headers_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        request.state.principal = None
+        if active_container.settings.is_auth_enabled():
+            policy = resolve_route_policy(request.method, request.url.path)
+            if policy.mode in {"authn_only", "permission"}:
+                try:
+                    token = extract_bearer_token(request.headers.get("Authorization"))
+                    principal = await active_container.auth_service.authenticate_bearer(token)
+                except AuthenticationError as exc:
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": str(exc)},
+                        headers={
+                            "WWW-Authenticate": 'Bearer realm="wattle-ward"',
+                            **SECURITY_RESPONSE_HEADERS,
+                        },
+                    )
+                request.state.principal = principal
+                if policy.permission is not None:
+                    try:
+                        active_container.auth_service.authorize(principal, policy.permission)
+                    except AuthorizationError as exc:
+                        return JSONResponse(
+                            status_code=403,
+                            content={"detail": str(exc)},
+                            headers=dict(SECURITY_RESPONSE_HEADERS),
+                        )
+            elif policy.mode == "agent_callback_or_jwt" and request.headers.get("Authorization"):
+                try:
+                    token = extract_bearer_token(request.headers.get("Authorization"))
+                    principal = await active_container.auth_service.authenticate_bearer(token)
+                    active_container.auth_service.authorize(principal, policy.permission)
+                    request.state.principal = principal
+                except AuthenticationError as exc:
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": str(exc)},
+                        headers={
+                            "WWW-Authenticate": 'Bearer realm="wattle-ward"',
+                            **SECURITY_RESPONSE_HEADERS,
+                        },
+                    )
+                except AuthorizationError as exc:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": str(exc)},
+                        headers=dict(SECURITY_RESPONSE_HEADERS),
+                    )
+
+        response = await call_next(request)
+        for header_name, header_val in SECURITY_RESPONSE_HEADERS.items():
+            response.headers.setdefault(header_name, header_val)
+        if request.url.path.startswith("/auth/"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+        return response
 
     @app.middleware("http")
     async def telemetry_middleware(
@@ -406,18 +480,113 @@ def create_app(
             "evidence_bundle": bundle.model_dump(mode="json"),
         }
 
-    # INTENTIONALLY ZERO-AUTH: Operational Asymmetry — bypasses HMAC and feed debounce gates.
+    # ------------------------------------------------------------------
+    # OAuth2/OIDC -> System JWT AuthN/AuthZ Endpoints
+    # ------------------------------------------------------------------
+
+    @app.get("/.well-known/jwks.json")
+    async def jwks_document() -> dict[str, Any]:
+        return active_container.auth_service.get_jwks().model_dump(mode="json")
+
+    @app.get("/auth/oauth/authorize-url")
+    async def oauth_authorize_url(
+        redirect_uri: str,
+        state: str | None = None,
+        code_challenge: str | None = None,
+        scope: str = "openid profile email",
+    ) -> dict[str, str]:
+        resolved_state = state or str(uuid6.uuid7())
+        try:
+            url = active_container.auth_service.build_authorize_url(
+                redirect_uri=redirect_uri,
+                state=resolved_state,
+                code_challenge=code_challenge,
+                scope=scope,
+            )
+            return {"authorize_url": url, "state": resolved_state}
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/auth/token/exchange")
+    async def oauth_token_exchange(body: OAuthTokenExchangeRequest) -> dict[str, Any]:
+        """Trade an external OAuth2/OIDC token or authorization code for a short-lived System JWT."""
+        try:
+            pair, identity = await active_container.auth_service.exchange_oauth_token(body)
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        return {
+            **pair.model_dump(mode="json"),
+            "subject": identity.subject,
+            "email": identity.email,
+            "provider": identity.provider,
+        }
+
+    @app.post("/auth/token/refresh")
+    async def refresh_system_token(body: RefreshTokenRequest) -> dict[str, Any]:
+        """Rotate a single-use refresh token into a fresh System JWT pair."""
+        try:
+            pair = await active_container.auth_service.refresh_system_token(body.refresh_token)
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        return pair.model_dump(mode="json")
+
+    @app.post("/auth/token/revoke")
+    async def revoke_system_token(
+        request: Request,
+        body: RevokeTokenRequest | None = None,
+    ) -> dict[str, Any]:
+        """Revoke the caller's current System JWT or an explicitly specified `jti`."""
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        target_jti = (
+            body.jti if (body is not None and body.jti) else (principal.jti if principal else None)
+        )
+        if not target_jti:
+            raise HTTPException(status_code=400, detail="No jti provided or active token to revoke")
+        reason = body.reason if body is not None else "user_logout"
+        await active_container.auth_service.revoke_token(
+            jti=target_jti,
+            expires_at=principal.expires_at if principal else None,
+            reason=reason,
+        )
+        return {"revoked": True, "jti": target_jti, "reason": reason}
+
+    @app.get("/auth/me")
+    async def auth_me(request: Request) -> dict[str, Any]:
+        """Return the authenticated caller's AuthPrincipal claims and RBAC permissions."""
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            try:
+                token = extract_bearer_token(request.headers.get("Authorization"))
+                principal = await active_container.auth_service.authenticate_bearer(token)
+            except AuthenticationError as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+        return principal.model_dump(mode="json")
+
+    @app.post("/auth/keys/rotate")
+    async def rotate_jwt_keys() -> dict[str, Any]:
+        """Rotate the active Ed25519 JWT signing key while keeping prior keys valid for verification."""
+        new_kid = await active_container.system_token_service.rotate_signing_key()
+        return {
+            "active_kid": new_kid,
+            "jwks": active_container.auth_service.get_jwks().model_dump(mode="json"),
+        }
+
+    # AUTHENTICATED EMERGENCY ROLLBACK: Behind AuthN (valid System JWT required);
+    # bypasses Ed25519 HITL attestation, feed debounce gates, and FIFO queue (<100ms SLO).
     @app.post("/emergency/rollback/{vuln_id}")
     async def emergency_rollback(
         vuln_id: str,
+        request: Request,
         body: EmergencyRollbackRequest | None = None,
     ) -> dict[str, Any]:
         reason = body.reason if body is not None else "operator_emergency_override"
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        trigger_source = f"auth_http:{principal.sub}" if principal is not None else "manual_http"
         try:
             receipt = await active_container.rollback_engine.rollback_for_vulnerability(
                 vuln_id,
                 reason=reason,
-                trigger_source="manual_http",
+                trigger_source=trigger_source,
             )
             return receipt.model_dump(mode="json")
         except NodeNotFoundError as exc:
@@ -534,20 +703,24 @@ def create_app(
         except (ValueError, WattleWardError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # INTENTIONALLY ZERO-AUTH: Operational Asymmetry — <100ms atomic rule rollback bypassing queue.
+    # AUTHENTICATED EMERGENCY RULE ROLLBACK: Behind AuthN (valid System JWT required);
+    # <100ms atomic pointer rollback bypassing Ed25519 HITL and FIFO queue.
     @app.post("/emergency/rules/rollback/{pack_id}")
     async def emergency_rule_rollback(
         pack_id: str,
+        request: Request,
         body: RuleRollbackRequest | None = None,
     ) -> dict[str, Any]:
         reason = body.reason if body is not None else "operator_emergency_rule_rollback"
         target_version = body.target_version if body is not None else None
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        trigger_source = f"auth_http:{principal.sub}" if principal is not None else "manual_http"
         try:
             receipt = await active_container.rule_governance.rollback_rule_pack(
                 pack_id,
                 reason=reason,
                 target_version=target_version,
-                trigger_source="manual_http",
+                trigger_source=trigger_source,
             )
             return receipt.model_dump(mode="json")
         except WattleWardError as exc:

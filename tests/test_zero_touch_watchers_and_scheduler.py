@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from wattle_ward_core.domain.auth import Role, permissions_for_roles
 from wattle_ward_core.domain.enums import (
     EnforcementState,
     EnvironmentKind,
@@ -144,9 +145,15 @@ async def test_github_org_zero_touch_webhooks_flow_to_fifo_reconciler(tmp_path: 
                 assert resp.status_code == 200
                 assert len(resp.json()["enqueued"]) == 1
 
-            # 3. Drain FIFO reconciler via /scheduler/tick (reconciler role)
+            # 3. Drain FIFO reconciler via /scheduler/tick (authenticated operator in prod mode)
+            ops_pair = await container.system_token_service.issue_token_pair(
+                subject="ops-scheduler@acme.io",
+                roles=[Role.OPERATOR],
+                permissions=permissions_for_roles([Role.OPERATOR]),
+            )
             tick_resp = await client.post(
                 "/scheduler/tick",
+                headers={"Authorization": f"Bearer {ops_pair.access_token}"},
                 json={"roles": ["reconciler"], "force": True},
             )
             assert tick_resp.status_code == 200

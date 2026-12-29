@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 import pytest
+from wattle_ward_core.domain.auth import Role, permissions_for_roles
 from wattle_ward_core.domain.enums import (
     EdgeType,
     EnvironmentKind,
@@ -579,10 +580,18 @@ async def test_rules_http_endpoints_and_mcp_tools_end_to_end(tmp_path: Path) -> 
         assert rb_res["restored_to_version"] is None
         assert rb_res["within_slo"] is True
 
-        # 2. Exercise FastAPI HTTP endpoints (including ZERO-AUTH rule rollback in prod mode!)
+        # 2. Exercise FastAPI HTTP endpoints (with System JWT AuthN/AuthZ in prod mode!)
         app = create_app(container=container)
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        admin_pair = await container.system_token_service.issue_token_pair(
+            subject="appsec-http@acme.io",
+            roles=[Role.ADMIN],
+            permissions=permissions_for_roles([Role.ADMIN]),
+        )
+        auth_headers = {"Authorization": f"Bearer {admin_pair.access_token}"}
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test", headers=auth_headers
+        ) as client:
             assert (await client.get("/rules/dsl")).status_code == 200
             assert (await client.get("/rules/packs")).status_code == 200
             assert (await client.get("/rules/packs/billing-rules/versions/1")).status_code == 200
@@ -623,7 +632,14 @@ async def test_rules_http_endpoints_and_mcp_tools_end_to_end(tmp_path: Path) -> 
             assert prom_http.status_code == 200
             assert prom_http.json()["active_version"] == 2
 
-            # ZERO-AUTH rule rollback succeeds in prod mode without any signature header!
+            # Rule rollback requires AuthN (401 unauth, 200 authenticated, no HITL needed!)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as anon:
+                assert (
+                    await anon.post(
+                        "/emergency/rules/rollback/billing-rules",
+                        json={"reason": "unauth_rule_revert"},
+                    )
+                ).status_code == 401
             rb_http = await client.post(
                 "/emergency/rules/rollback/billing-rules",
                 json={"reason": "http_emergency"},

@@ -7,6 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
+from wattle_ward_core.ports.auth import OAuthTokenVerifier, SystemTokenService
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import (
@@ -233,6 +234,28 @@ class ProviderRegistry:
         provider = self.get_adapter_provider(provider_name)
         queue: AgentTaskQueue = provider.build_agent_task_queue(config)
         return queue
+
+    def build_system_token_service(
+        self, provider_name: str, config: dict[str, Any]
+    ) -> SystemTokenService:
+        provider = self.get_adapter_provider(provider_name)
+        builder = getattr(provider, "build_system_token_service", None)
+        if not callable(builder):
+            provider = self.get_adapter_provider("local")
+            builder = provider.build_system_token_service
+        svc: SystemTokenService = builder(config)
+        return svc
+
+    def build_oauth_token_verifier(
+        self, provider_name: str, config: dict[str, Any]
+    ) -> OAuthTokenVerifier:
+        provider = self.get_adapter_provider(provider_name)
+        builder = getattr(provider, "build_oauth_token_verifier", None)
+        if not callable(builder):
+            provider = self.get_adapter_provider("local")
+            builder = provider.build_oauth_token_verifier
+        verifier: OAuthTokenVerifier = builder(config)
+        return verifier
 
     def build_polling_watchers(
         self,

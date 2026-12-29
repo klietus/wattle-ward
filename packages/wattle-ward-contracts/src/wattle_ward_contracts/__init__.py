@@ -2,6 +2,7 @@
 
 from wattle_ward_contracts.agent_tasks_contract import AgentTaskQueueContractSuite
 from wattle_ward_contracts.artifacts_contract import ArtifactStoreContractSuite
+from wattle_ward_contracts.auth_contract import SystemTokenServiceContractSuite
 from wattle_ward_contracts.bus_contract import EventBusContractSuite
 from wattle_ward_contracts.enrichment_contract import (
     EnrichmentProviderContractSuite,
@@ -44,6 +45,7 @@ __all__ = [
     "RuleSetProviderContractSuite",
     "SandboxRunnerContractSuite",
     "SchedulerLeaseStoreContractSuite",
+    "SystemTokenServiceContractSuite",
     "TelemetryProviderContractSuite",
     "TrafficReplayEngineContractSuite",
 ]

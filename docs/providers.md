@@ -177,7 +177,9 @@ All core services, calibrated feed gates, workflows, governance engines, HTTP en
   - **Symbolic Graph**: `wattle_ward.graph.mutations_total`, `wattle_ward.graph.conflicts_total`, `wattle_ward.graph.mutation_duration_ms`
   - **Enrichment & Reachability**: `wattle_ward.enrichment.runs_total`, `wattle_ward.enrichment.duration_ms`, `wattle_ward.enrichment.provider_duration_ms`, `wattle_ward.reachability.queries_total`
   - **Verification, Mitigation & HITL**: `wattle_ward.verification.runs_total`, `wattle_ward.verification.duration_ms`, `wattle_ward.mitigation.shadow_total`, `wattle_ward.mitigation.enforced_total`, `wattle_ward.hitl.attestations_total`
-  - **Zero-Auth Rollback (`<100ms` SLO) & Circuit Breaker**: `wattle_ward.rollback.executions_total`, `wattle_ward.rollback.duration_ms`, `wattle_ward.rollback.slo_breach_total`, `wattle_ward.rollback.anomaly_total`, `wattle_ward.circuit_breaker.samples_total`, `wattle_ward.circuit_breaker.trips_total`
+  - **AuthN-Gated Rollback (`<100ms` SLO) & Circuit Breaker**: `wattle_ward.rollback.executions_total`, `wattle_ward.rollback.duration_ms`, `wattle_ward.rollback.slo_breach_total`, `wattle_ward.rollback.anomaly_total`, `wattle_ward.circuit_breaker.samples_total`, `wattle_ward.circuit_breaker.trips_total`
+  - **AuthN / AuthZ & OAuth Token Exchange**: `wattle_ward.auth.token_exchanges_total`, `wattle_ward.auth.refresh_total`, `wattle_ward.auth.revocations_total`, `wattle_ward.auth.requests_total`, `wattle_ward.auth.denials_total`
+  - **Durable Agent Task Queue & Workflow Runs**: `wattle_ward.agent_tasks.enqueued_total`, `wattle_ward.agent_tasks.claimed_total`, `wattle_ward.agent_tasks.reported_total`, `wattle_ward.agent_tasks.reaped_total`, `wattle_ward.agent_tasks.duration_ms`, `wattle_ward.workflow_runs.total`
   - **HTTP API & MCP**: `wattle_ward.http.requests_total`, `wattle_ward.http.request_duration_ms`, `wattle_ward.mcp.tool_calls_total`, `wattle_ward.mcp.tool_duration_ms`
 - **Secret Hygiene**: `StructuredTelemetryProvider` automatically redacts sensitive span attributes and JSON log fields (`secret`, `token`, `api_key`, `password`, `private_key`, `authorization`).
 

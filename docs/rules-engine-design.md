@@ -19,8 +19,8 @@ As enterprise deployments scale across dozens of applications, environments, and
 1. **Fact-Based Contracts**: Every watcher translates external signals into strictly typed, immutable, content-hashed `FactEnvelope` records (Pydantic v2 `frozen=True, extra="forbid"`).
 2. **Causal FIFO Ordering**: All fact updates flow through an ordered **FIFO Fact Queue** partitioned by `ordering_key` (e.g., `app:checkout`, `svc:payments-ingress`) with at-least-once delivery, crash-safe leases, idempotency, and a Dead-Letter Queue (DLQ).
 3. **Deterministic Symbolic Reconciliation**: A single `FactReconciler` consumes FIFO facts, materializes base state changes, evaluates declarative **Symbolic Rule Packs** in deterministic stratified order, commits authorized graph changes via `SymbolicGraphService`, and emits cryptographically hashed `ReasoningTrace` ("Check My Work") proofs referencing exact `pack_id`, `pack_version`, `pack_hash`, and fired `rule_id`s.
-4. **Flat-Storage, Versioned, Governable Rule Packs**: Rule packs are stored as immutable content-addressed JSON/YAML files in flat object/file storage (`RuleSetProvider`) with atomic pointer files supporting **propose → validate → shadow → promote (Ed25519 HITL) → rollback (`<100ms` zero-auth)**.
-5. **Operational Asymmetry Preserved**: Emergency control rollbacks (`ZeroAuthRollbackEngine`) and emergency rule pack rollbacks **never** queue behind the FIFO Fact Queue and **never** require authentication.
+4. **Flat-Storage, Versioned, Governable Rule Packs**: Rule packs are stored as immutable content-addressed JSON/YAML files in flat object/file storage (`RuleSetProvider`) with atomic pointer files supporting **propose → validate → shadow → promote (Ed25519 HITL) → rollback (`<100ms`, AuthN-gated, zero HITL)**.
+5. **Operational Asymmetry Preserved**: Emergency control rollbacks and emergency rule pack rollbacks **never** queue behind the FIFO Fact Queue and **never** require Ed25519 HITL approval — they require only caller **AuthN** (a valid, non-revoked OAuth-exchanged EdDSA System JWT) so anonymous attackers cannot strip controls while any authenticated operator can revert in `<100ms`.
 
 ---
 
@@ -61,7 +61,7 @@ flowchart LR
 
     subgraph Gov["Rule Pack Governance"]
         HITL["Ed25519 HITL Promotion Gate (Hard Roll-Forward)"]
-        RRB["Zero-Auth Rule Pack Rollback (<100ms, Bypasses Queue)"]
+        RRB["AuthN-Gated Rule Pack Rollback (<100ms, Zero HITL, Bypasses Queue)"]
     end
 
     GATE --> W1 & W2 & W3 & W4 & W5
@@ -254,7 +254,7 @@ class RulePackState(StrEnum):
     SHADOW = "shadow"             # Active dry-run side-by-side against live FIFO facts (zero writes)
     ACTIVE = "active"             # Promoted via Ed25519 HITL; authoritative for reconciliation
     DEPRECATED = "deprecated"     # Superseded by a newer promoted version
-    ROLLED_BACK = "rolled_back"   # Reverted via zero-auth emergency rollback (cannot jump to ACTIVE)
+    ROLLED_BACK = "rolled_back"   # Reverted via AuthN-gated emergency rollback (cannot jump to ACTIVE)
 ```
 
 - **`RulePackManifest`** (`frozen=True, extra="forbid"`):
@@ -269,7 +269,7 @@ class RulePackState(StrEnum):
   - `pack_id`
   - `active_version: int | None` & `active_content_hash: str | None`
   - `shadow_version: int | None` & `shadow_content_hash: str | None`
-  - `previous_active_version: int | None` & `previous_active_content_hash: str | None` *(enables `<100ms` zero-auth rollback!)*
+  - `previous_active_version: int | None` & `previous_active_content_hash: str | None` *(enables `<100ms` AuthN-gated rollback!)*
   - `version_states: dict[str, RulePackState]`
   - `updated_at`, `updated_by`, `last_attestation_token_hash`
   - `history: list[RulePackTransitionRecord]` (append-only audit trail inside the pointer + mirrored to `LedgerStore`).
@@ -389,8 +389,8 @@ Out of the box, Wattle Ward ships with a built-in default rule pack defined in `
 - Controlled by `WATTLE_PRELOAD_DEFAULT_RULES` (default: `true`; see [docs/configuration.md](configuration.md)).
 - On container startup (`WattleWardContainer.start()`), `preload_default_rule_packs(rule_set_provider)` checks `rule_set_provider.get_pointer("core-lifecycle-rules")`:
   - **First boot (no pointer exists)**: Persists immutable `core-lifecycle-rules` v1 (SHA-256 hashed) and commits an initial pointer with `active_version=1`, `updated_by="system_preload"`.
-  - **Subsequent boots (pointer already exists)**: **No-op**. Existing pointers—whether operators have promoted v2+, attached a shadow version, or executed an emergency zero-auth rollback (`active_version=None`)—are **never overwritten** on restart.
-- Operators and MCP agents can customize any default rule without touching Python code via the standard governance lifecycle: `dry_run_evaluate_rule_pack` → `propose_rule_pack` (v2) → `validate_rule_pack_proposal` → `deploy_shadow_rule_pack` → `promote_rule_pack` (Ed25519 HITL), or revert instantaneously via `rollback_rule_pack` (`<100ms`, zero-auth).
+  - **Subsequent boots (pointer already exists)**: **No-op**. Existing pointers—whether operators have promoted v2+, attached a shadow version, or executed an emergency rollback (`active_version=None`)—are **never overwritten** on restart.
+- Operators and MCP agents can customize any default rule without touching Python code via the standard governance lifecycle: `dry_run_evaluate_rule_pack` → `propose_rule_pack` (v2) → `validate_rule_pack_proposal` → `deploy_shadow_rule_pack` → `promote_rule_pack` (Ed25519 HITL), or revert instantaneously via `rollback_rule_pack` (`<100ms`, AuthN-gated, zero HITL).
 
 #### All 15 Built-In Rules (`core-lifecycle-rules` v1)
 
@@ -519,8 +519,8 @@ stateDiagram-v2
     shadow --> active: "promote_pack (Ed25519 Single-Use HITL Token)"
     validated --> active: "promote_pack (Ed25519 HITL, if shadow_required=False)"
     active --> deprecated: "Superseded by newer active version"
-    active --> rolled_back: "rollback_pack (ZERO-AUTH, <100ms, Bypasses Queue)"
-    shadow --> rolled_back: "rollback_pack (ZERO-AUTH)"
+    active --> rolled_back: "rollback_pack (AuthN Only, <100ms, Bypasses Queue)"
+    shadow --> rolled_back: "rollback_pack (AuthN Only)"
     rolled_back --> [*]: "Must submit NEW proposal version to re-enter"
 ```
 
@@ -540,10 +540,10 @@ stateDiagram-v2
 4. **Promote (`promote_pack` — Hard Roll-Forward)**:
    - Requires `state in {validated, shadow}`, `validation_report.passed == True`, and a **single-use challenge-nonce Ed25519 HITL attestation token** binding `(pack_id, version, content_hash, validation_report_hash, challenge_nonce)` verified via `KeyVerifier`!
    - Atomically swaps `pointers/<pack_id>.json`: `previous_active_version = old_active`, `active_version = new_version`, `shadow_version = None`.
-5. **Rollback (`rollback_pack` — Trivial `<100ms` Zero-Auth Reversal)**:
+5. **Rollback (`rollback_pack` — Trivial `<100ms` AuthN-Gated Reversal)**:
    - Exposed via `POST /emergency/rules/rollback/{pack_id}` and MCP `rollback_rule_pack(pack_id, reason)`.
-   - **Intentionally ZERO-AUTH** and **bypasses the FIFO Fact Queue and Feed Gate**.
-   - Loads `previous_active_version` (or an explicitly requested prior validated version), verifies its SHA-256 `content_hash`, atomically restores `pointers/<pack_id>.json` with conflict-retry (matching `ZeroAuthRollbackEngine`), marks the reverted version `rolled_back` (cannot jump directly back to `active`), and appends an immutable `RulePackRollbackReceipt` to `LedgerStore`.
+   - **Behind Caller AuthN** (requires a valid, non-revoked EdDSA System JWT traded from OAuth2/OIDC — **zero Ed25519 HITL approval required**) and **bypasses the FIFO Fact Queue and Feed Gate**.
+   - Loads `previous_active_version` (or an explicitly requested prior validated version), verifies its SHA-256 `content_hash`, atomically restores `pointers/<pack_id>.json` with conflict-retry, attributes the authenticated principal (`auth_http:<sub_id>`), marks the reverted version `rolled_back` (cannot jump directly back to `active`), and appends an immutable `RulePackRollbackReceipt` to `LedgerStore`.
 
 ---
 
@@ -605,7 +605,7 @@ flowchart LR
     VAL["validate_rule_pack_proposal() + deploy_shadow_rule_pack()"]
     CHAL["request_rule_promotion_challenge() -> Ed25519 Nonce"]
     PROM["promote_rule_pack(signed_token) (Authenticated Ed25519 HITL)"]
-    RB["rollback_rule_pack(pack_id, reason) (ZERO-AUTH <100ms)"]
+    RB["rollback_rule_pack(pack_id, reason) (AuthN Only, <100ms)"]
 
     AGENT --> DSL --> DRY
     DRY -->|"Iterate until effective diff is exact"| DRY
@@ -701,20 +701,20 @@ Before proposing or promoting a rule pack, any engineer or MCP agent can run **`
 
 | Method & Path | Auth | Purpose |
 |---|---|---|
-| `GET /rules/dsl` | Standard | Return machine-readable Fact schemas, operators, actions, and `SYMBOLIC_RECONCILER` matrix rules |
-| `POST /rules/dry-run` | Standard | Execute side-effect-free dry-run evaluation of an inline draft or `proposal_id` against the live graph |
-| `GET /rules/packs` | Standard | List all rule packs with active, shadow, and previous rollback versions |
-| `GET /rules/packs/{pack_id}/versions/{version}` | Standard | Fetch SHA-256 verified rule pack manifest |
-| `POST /rules/proposals` | Standard | Propose a new rule pack version (`state=proposed`) |
-| `POST /rules/proposals/{proposal_id}/validate` | Standard | Run static stratification/Matrix checks + historical fact replay |
-| `POST /rules/proposals/{proposal_id}/shadow` | Standard | Attach validated proposal as live `shadow_version` |
-| `POST /rules/proposals/{proposal_id}/challenge` | Standard | Mint single-use Ed25519 HITL promotion challenge |
-| `POST /rules/proposals/{proposal_id}/promote` | **Ed25519 HITL** | Verify signed HITL token & atomically swap `active_version` |
-| `POST /emergency/rules/rollback/{pack_id}` | **ZERO-AUTH** | Instant `<100ms` atomic pointer revert to `previous_active_version` |
-| `GET /facts/queue/stats` | Standard | Inspect FIFO queue depth (`pending`, `in_flight`, `dead_lettered`) |
-| `POST /facts/reconcile/drain` | Standard | Deterministically drain pending FIFO facts (dev/CI/ops trigger) |
+| `GET /rules/dsl` | JWT (`rules:read`) | Return machine-readable Fact schemas, operators, actions, and `SYMBOLIC_RECONCILER` matrix rules |
+| `POST /rules/dry-run` | JWT (`rules:read`) | Execute side-effect-free dry-run evaluation of an inline draft or `proposal_id` against the live graph |
+| `GET /rules/packs` | JWT (`rules:read`) | List all rule packs with active, shadow, and previous rollback versions |
+| `GET /rules/packs/{pack_id}/versions/{version}` | JWT (`rules:read`) | Fetch SHA-256 verified rule pack manifest |
+| `POST /rules/proposals` | JWT (`rules:propose`) | Propose a new rule pack version (`state=proposed`) |
+| `POST /rules/proposals/{proposal_id}/validate` | JWT (`rules:propose`) | Run static stratification/Matrix checks + historical fact replay |
+| `POST /rules/proposals/{proposal_id}/shadow` | JWT (`rules:propose`) | Attach validated proposal as live `shadow_version` |
+| `POST /rules/proposals/{proposal_id}/challenge` | JWT (`rules:promote`) | Mint single-use Ed25519 HITL promotion challenge |
+| `POST /rules/proposals/{proposal_id}/promote` | **JWT (`rules:promote`) + Ed25519 HITL** | Verify signed HITL token & atomically swap `active_version` |
+| `POST /emergency/rules/rollback/{pack_id}` | **JWT AuthN Only (Zero HITL)** | Instant `<100ms` atomic pointer revert to `previous_active_version` |
+| `GET /facts/queue/stats` | JWT (`graph:read`) | Inspect FIFO queue depth (`pending`, `in_flight`, `dead_lettered`) |
+| `POST /facts/reconcile/drain` | JWT (`scheduler:manage`) | Deterministically drain pending FIFO facts (dev/CI/ops trigger) |
 
-### 9.2 MCP Server Tools (Designer, Dry-Run Eval, Propose, Authenticated Promote & Zero-Auth Rollback)
+### 9.2 MCP Server Tools (Designer, Dry-Run Eval, Propose, Authenticated Promote & Instant Rollback)
 
 | MCP Tool | Mode | Auth Requirement | Purpose |
 |---|---|---|---|
@@ -728,7 +728,7 @@ Before proposing or promoting a rule pack, any engineer or MCP agent can run **`
 | `deploy_shadow_rule_pack` | `full` | Unprivileged | Attaches a `validated` proposal as live `shadow_version` for side-by-side dry-run diffing |
 | `request_rule_promotion_challenge` | `full` | Pre-promotion gate | Verifies validation/shadow prerequisites and issues a short-lived **single-use Ed25519 challenge nonce** |
 | `promote_rule_pack` | `full` | **Ed25519 HITL Signature** | Verifies the signed single-use Ed25519 attestation token via `KeyVerifier`, burns the nonce, and atomically swaps `active_version` |
-| `rollback_rule_pack` | `full` | **ZERO-AUTH (`<100ms`)** | Bypasses FIFO queue, SHA-256 verifies `previous_active_version` (or requested prior version), atomically reverts pointer, and writes audit record |
+| `rollback_rule_pack` | `full` | **Zero HITL (`<100ms`)** | Bypasses FIFO queue, SHA-256 verifies `previous_active_version` (or requested prior version), atomically reverts pointer, and writes audit record |
 
 ### 9.3 Telemetry & Canonical `MetricNames`
 - `wattle_ward.facts.enqueued_total` (`fact_type`, `source_watcher`, `deduplicated`)
@@ -751,10 +751,10 @@ Before proposing or promoting a rule pack, any engineer or MCP agent can run **`
 
 ### Implementation Status
 - [x] **Phase 1 — Core Contracts & Ports (`wattle-ward-core` + `wattle-ward-contracts`)**: `domain/facts.py` (11 discriminated `FactPayload` schemas + upcaster registry), `domain/rules.py`, `ports/facts.py`, `ports/rules.py`, `MutatorPrincipal.SYMBOLIC_RECONCILER` in `mutation_matrix.py`, 9 `MetricNames`, and both reusable contract suites.
-- [x] **Phase 2 — Reconciler, Designer, Dry-Run Evaluator & Governance (`wattle-ward-core`)**: `SymbolicRuleEvaluator` (all operators, neighbor queries, stratified derived facts, ReDoS/cycle/Mutation-Matrix linter), `RuleDesignerService`, copy-on-write `DryRunOverlayGraphStore` & `RuleDryRunEvaluator`, `FactReconciler` (active + passive shadow diffing + `ReasoningTrace` persistence + retry/DLQ), `RulePackGovernanceService` (propose → validate → shadow → single-use Ed25519 HITL promote → `<100ms` zero-auth rollback), and the built-in 15-rule `core-lifecycle-rules` v1 pack (`default_lifecycle_rule_pack()` + idempotent `preload_default_rule_packs()`).
+- [x] **Phase 2 — Reconciler, Designer, Dry-Run Evaluator & Governance (`wattle-ward-core`)**: `SymbolicRuleEvaluator` (all operators, neighbor queries, stratified derived facts, ReDoS/cycle/Mutation-Matrix linter), `RuleDesignerService`, copy-on-write `DryRunOverlayGraphStore` & `RuleDryRunEvaluator`, `FactReconciler` (active + passive shadow diffing + `ReasoningTrace` persistence + retry/DLQ), `RulePackGovernanceService` (propose → validate → shadow → single-use Ed25519 HITL promote → `<100ms` AuthN-gated rollback), and the built-in 15-rule `core-lifecycle-rules` v1 pack (`default_lifecycle_rule_pack()` + idempotent `preload_default_rule_packs()`).
 - [x] **Phase 3 — Local, AWS & GCP Adapters (`wattle-ward-local`, `wattle-ward-aws`, `wattle-ward-gcp`)**: `SQLiteFIFOFactQueue`, `FlatFileRuleSetProvider`, `SQSFIFOFactQueue`, `S3RuleSetProvider`, `PubSubOrderedFactQueue`, and `GCSRuleSetProvider` — all 6 contract-verified.
-- [x] **Phase 4 — Runtime Wiring, HTTP Endpoints & 11 MCP Tools (`wattle-ward-runtime`)**: `WATTLE_FACT_QUEUE_BACKEND`, `WATTLE_WATCHERS_AUTO_RECONCILE`, `WATTLE_RULES_BACKEND`, `WATTLE_RULES_DIR`, `WATTLE_PRELOAD_DEFAULT_RULES` in `WattleWardSettings`, `ProviderRegistry`, `WattleWardContainer` (including `_dispatch_reconciler_workflow` for all 10 workflow intents and distributed `fact_reconciler_drain` worker scheduling), all 12 HTTP endpoints (`/rules/*`, `/emergency/rules/rollback/{pack_id}`, `/facts/*`), and all 11 MCP tools (`15` readonly / `26` full).
-- [x] **Phase 5 — 100% FactQueue Watcher Routing (AST-Enforced)**: All watchers (`DeploymentInfraWatcher`, `DocsAsCodeWatcher`, `GitHubPRWatcher`, `JiraProjectWatcher`, `PolicyControlWatcher`, `GitHubOrgWebhookWatcher`, `KubernetesHTTPPollingWatcher`, `OutOfBandRepoWatcher`, and `EdgeTelemetryAlertWatcher`) emit immutable `FactEnvelope`s strictly onto `FactQueue` with zero direct `GraphStore`/`SymbolicGraphService` imports (enforced by `tests/test_architecture_boundaries.py`).
+- [x] **Phase 4 — Runtime Wiring, HTTP Endpoints & MCP Tools (`wattle-ward-runtime`)**: `WATTLE_FACT_QUEUE_BACKEND`, `WATTLE_WATCHERS_AUTO_RECONCILE`, `WATTLE_RULES_BACKEND`, `WATTLE_RULES_DIR`, `WATTLE_PRELOAD_DEFAULT_RULES` in `WattleWardSettings`, `ProviderRegistry`, `WattleWardContainer` (including `_dispatch_reconciler_workflow` for all 10 workflow intents and distributed `fact_reconciler_drain` worker scheduling), all 12 HTTP endpoints (`/rules/*`, `/emergency/rules/rollback/{pack_id}`, `/facts/*`), and MCP tools (`17` readonly / `32` full).
+- [x] **Phase 5 — 100% FactQueue Watcher Routing (AST-Enforced)**: All watchers (`VulnerabilityFindingWatcher`, `DeploymentInfraWatcher`, `DocsAsCodeWatcher`, `GitHubPRWatcher`, `JiraProjectWatcher`, `PolicyControlWatcher`, `GitHubOrgWebhookWatcher`, `KubernetesHTTPPollingWatcher`, `OutOfBandRepoWatcher`, `CartographySnapshotWatcher`, and `EdgeTelemetryAlertWatcher`) emit immutable `FactEnvelope`s strictly onto `FactQueue` with zero direct `GraphStore`/`SymbolicGraphService` imports (enforced by `tests/test_architecture_boundaries.py`).
 
 ### Future Enhancements (Post-Implementation)
 - **YAML Rule Pack Serialization**: Optional YAML front-end parser alongside canonical flat JSON for GitOps-managed rule repositories.

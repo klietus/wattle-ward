@@ -62,19 +62,27 @@ At shift start, an AppSec engineer connects their AI workstation to `wattle-ward
 
 ---
 
-## Use Case 4: Zero-Auth Emergency Rollback During Production 5xx Spike
+## Use Case 4: AuthN-Gated Emergency Rollback During Production 5xx Spike
 
 **Scenario**: Ten minutes after enforcing a WAF rule, an edge anomaly causes a 5xx spike or latency regression.
 
-- **Automated path**: `CircuitBreakerMonitor` observes `error_5xx_delta_pct >= 0.05` (or `p99_latency_delta_ms >= 5.0`) sustained for 30 seconds and triggers `ZeroAuthRollbackEngine` automatically.
-- **Manual one-command override (Zero Auth)**: Any on-call engineer can invoke rollback immediately with **no credentials, no HMAC header, and no HITL token**:
+- **Automated path**: `CircuitBreakerMonitor` observes `error_5xx_delta_pct >= 0.05` (or `p99_latency_delta_ms >= 5.0`) sustained for 30 seconds and triggers rollback automatically.
+- **Manual one-command override (Behind AuthN, Zero HITL)**: Any authenticated engineer or on-call responder trades their OAuth2/OIDC token for a short-lived EdDSA System JWT and invokes rollback immediately — **no elevated AppSec approval and no Ed25519 HITL signing token required** (anonymous unauthenticated requests are blocked with `401 Unauthorized`):
   ```bash
-  curl -X POST http://localhost:8000/emergency/rollback/vuln:VULN-2026-0812 \
+  # 1. Trade external OAuth/OIDC token for a short-lived EdDSA System JWT
+  SYSTEM_JWT=$(curl -s -X POST https://wattle.internal/auth/token/exchange \
+    -H "Content-Type: application/json" \
+    -d '{"grant_type":"urn:ietf:params:oauth:grant-type:token-exchange","subject_token":"'"$OAUTH_TOKEN"'"}' \
+    | jq -r .access_token)
+
+  # 2. Trigger <100ms emergency rollback with Bearer System JWT (no HITL required)
+  curl -X POST https://wattle.internal/emergency/rollback/vuln:VULN-2026-0812 \
+    -H "Authorization: Bearer $SYSTEM_JWT" \
     -H "Content-Type: application/json" \
     -d '{"reason": "checkout_5xx_elevation"}'
   ```
   Or via MCP: `abort_mitigation_rollback(vuln_id="vuln:VULN-2026-0812", reason="checkout_5xx_elevation")`.
-- **Outcome**: Unbinds the filter using the CAS-verified `rollback_spec` in `<100ms`, forces `ControlNode -> rolled_back`, re-opens `exposure_alert_open`, records an immutable `RollbackReceipt`, and permanently invalidates the prior Ed25519 token so re-enabling requires a fresh shadow cycle and new human signature.
+- **Outcome**: Unbinds the filter using the CAS-verified `rollback_spec` in `<100ms`, forces `ControlNode -> rolled_back`, re-opens `exposure_alert_open`, records an immutable `RollbackReceipt` attributing the authenticated principal (`auth_http:<sub_id>`), and permanently invalidates the prior Ed25519 token so re-enabling requires a fresh shadow cycle and new human signature.
 
 ---
 
@@ -147,9 +155,9 @@ Software engineers run `wattle-ward mcp --mode readonly --transport stdio` from 
 
 ---
 
-## Use Case 9: MCP-Driven Rule Authoring, Side-Effect-Free Live-Graph Dry-Run, Ed25519 Promotion & Zero-Auth Rollback
+## Use Case 9: MCP-Driven Rule Authoring, Side-Effect-Free Live-Graph Dry-Run, Ed25519 Promotion & AuthN-Gated Rollback
 
-**Scenario**: An AppSec engineer (or connected MCP assistant) wants to introduce a new symbolic rule pack that escalates open vulnerabilities and opens exposure alerts whenever a service deploys to `prod_100`, preview its exact blast radius on the live graph before proposing it, promote it with Ed25519 hardware-key approval, and retain instant zero-auth rollback.
+**Scenario**: An AppSec engineer (or connected MCP assistant) wants to introduce a new symbolic rule pack that escalates open vulnerabilities and opens exposure alerts whenever a service deploys to `prod_100`, preview its exact blast radius on the live graph before proposing it, promote it with Ed25519 hardware-key approval, and retain instant `<100ms` AuthN-gated rollback without HITL friction.
 
 1. **Discover Rule DSL & Allowed Fields (`--mode readonly` or `--mode full`)**:
    - MCP: `describe_rule_dsl()` (or `GET /rules/dsl`) → returns all 11 `FactType` JSON schemas, supported operators, allowed `MutatorPrincipal.SYMBOLIC_RECONCILER` fields, and explicitly forbidden fields (`VulnerabilityNode.repro_status`, `ControlNode.enforcement_state`, etc.).
@@ -162,10 +170,11 @@ Software engineers run `wattle-ward mcp --mode readonly --transport stdio` from 
    - `deploy_shadow_rule_pack(proposal_id="rprop-...")` → live FIFO facts emit passive `RulePackShadowDiff` telemetry visible via `inspect_fact_queue_status()`.
    - `request_rule_promotion_challenge(proposal_id="rprop-...")` → mints a single-use Ed25519 challenge nonce.
    - Sign with the authorized Ed25519 private key and call `promote_rule_pack(token={...})` (or `POST /rules/proposals/{proposal_id}/promote`) → atomically swaps the flat-storage `active_version` pointer.
-4. **Zero-Auth `<100ms` Emergency Rule Rollback**:
+4. **AuthN-Gated `<100ms` Emergency Rule Rollback (Zero HITL Required)**:
    ```bash
-   curl -X POST http://localhost:8000/emergency/rules/rollback/prod-escalation \
+   curl -X POST https://wattle.internal/emergency/rules/rollback/prod-escalation \
+     -H "Authorization: Bearer $SYSTEM_JWT" \
      -H "Content-Type: application/json" \
      -d '{"reason": "unexpected_alert_volume"}'
    ```
-   Or via MCP: `rollback_rule_pack(pack_id="prod-escalation", reason="unexpected_alert_volume")`. Reverts to `previous_active_version` in `<100ms` bypassing the FIFO queue and prevents the rolled-back version from re-promoting directly.
+   Or via MCP: `rollback_rule_pack(pack_id="prod-escalation", reason="unexpected_alert_volume")`. Reverts to `previous_active_version` in `<100ms` bypassing the FIFO queue, attributes the authenticated caller in the audit ledger, and prevents the rolled-back version from re-promoting directly.

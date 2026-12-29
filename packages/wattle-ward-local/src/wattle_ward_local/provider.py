@@ -8,6 +8,7 @@ from typing import Any
 
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
+from wattle_ward_core.ports.auth import OAuthTokenVerifier, SystemTokenService
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import (
@@ -61,6 +62,7 @@ from wattle_ward_local.llm_agents import (
     OpenAICompatibleLLMClient,
 )
 from wattle_ward_local.local_cas import LocalCASArtifactStore
+from wattle_ward_local.local_jwt import Ed25519SystemTokenService
 from wattle_ward_local.memory_bus import InMemoryAsyncEventBus
 from wattle_ward_local.memory_enforcer import InMemoryEdgeEnforcer
 from wattle_ward_local.mock_agents import (
@@ -69,6 +71,7 @@ from wattle_ward_local.mock_agents import (
     DeterministicSynthesisAgent,
     LocalTrafficReplayEngine,
 )
+from wattle_ward_local.oauth_provider import HTTPOAuthTokenVerifier, OAuthVerifierConfig
 from wattle_ward_local.osv_enrichment import OSVLiveEnrichmentProvider, OSVProviderConfig
 from wattle_ward_local.saas_sandbox import SaaSStagingSandboxConfig, SaaSStagingSandboxRunner
 from wattle_ward_local.sidecar_agents import (
@@ -147,6 +150,37 @@ class LocalAdapterProvider:
 
     def build_agent_task_queue(self, config: dict[str, Any]) -> AgentTaskQueue:
         return SQLiteAgentTaskQueue(self._get_shared_db(config))
+
+    def build_system_token_service(self, config: dict[str, Any]) -> SystemTokenService:
+        raw_key_path = config.get("jwt_key_path")
+        key_path = Path(str(raw_key_path)) if raw_key_path else None
+        return Ed25519SystemTokenService(
+            self._get_shared_db(config),
+            issuer=str(config.get("jwt_issuer", "wattle-ward")),
+            audience=str(config.get("jwt_audience", "wattle-ward-api")),
+            access_ttl_seconds=int(config.get("jwt_access_ttl_seconds", 900)),
+            refresh_ttl_seconds=int(config.get("jwt_refresh_ttl_seconds", 604_800)),
+            key_path=key_path,
+        )
+
+    def build_oauth_token_verifier(self, config: dict[str, Any]) -> OAuthTokenVerifier:
+        static_jwks = config.get("oauth_static_jwks") or []
+        return HTTPOAuthTokenVerifier(
+            OAuthVerifierConfig(
+                provider_name=str(config.get("oauth_provider", "oidc")),
+                issuer=config.get("oauth_issuer"),
+                audience=config.get("oauth_audience"),
+                client_id=config.get("oauth_client_id"),
+                client_secret=config.get("oauth_client_secret"),
+                authorize_url=config.get("oauth_authorize_url"),
+                token_url=config.get("oauth_token_url"),
+                userinfo_url=config.get("oauth_userinfo_url"),
+                introspection_url=config.get("oauth_introspection_url"),
+                jwks_url=config.get("oauth_jwks_url"),
+                static_jwks=list(static_jwks) if isinstance(static_jwks, list) else [],
+                allow_dev_tokens=bool(config.get("oauth_allow_dev_tokens", False)),
+            )
+        )
 
     def _build_cartography_config(self, config: dict[str, Any]) -> CartographyConfig:
         return CartographyConfig(

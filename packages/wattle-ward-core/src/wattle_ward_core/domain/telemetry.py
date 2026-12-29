@@ -85,6 +85,13 @@ class MetricNames:
     AGENT_TASK_DURATION_MS = "wattle_ward.agent_tasks.duration_ms"
     WORKFLOW_RUNS_TOTAL = "wattle_ward.workflow_runs.total"
 
+    # AuthN / AuthZ & OAuth -> System JWT Token Exchange
+    AUTH_TOKEN_EXCHANGES_TOTAL = "wattle_ward.auth.token_exchanges_total"
+    AUTH_REFRESH_TOTAL = "wattle_ward.auth.refresh_total"
+    AUTH_REVOCATIONS_TOTAL = "wattle_ward.auth.revocations_total"
+    AUTH_REQUESTS_TOTAL = "wattle_ward.auth.requests_total"
+    AUTH_DENIALS_TOTAL = "wattle_ward.auth.denials_total"
+
 
 class MetricSample(BaseModel):
     """Single counter or gauge series value."""

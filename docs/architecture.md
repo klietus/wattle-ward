@@ -10,8 +10,8 @@ This document describes the implemented Python software architecture of **Wattle
    - **Probabilistic / Neural Plane** (`CalibratedDecisionModel`, `EnrichmentProvider`, `SynthesisAgent`, `DefenseAgent`, `RemediationAgent`): Unprivileged. Emits strictly typed proposals (`DecisionModelOutput`, `EnrichmentResult`, `repro.sh`, `OracleSpec`, declarative WAF/eBPF rules, `rollback_spec`, unified diffs). Holds zero write privileges to production enforcement or graph lifecycle states.
    - **Deterministic Systems Plane** (`wattle-ward-core`): Owns validation, deduplication, debouncing, safety-override fallbacks, Node Mutation Matrix enforcement, isolated sandboxes, objective oracle assertions, Ed25519 HITL verification, and atomic rollbacks.
 2. **Operational Asymmetry**
-   - **Hard to Roll Forward**: Feed Gate → Enrichment validation → Stage 1 synthesis → Stage 2 virgin cold-boot oracle confirmation → lower-env validation → historical replay ($\text{FP} \le 0.0001\%$) → shadow observation → CAS `EvidenceBundle` → single-use challenge-nonce **Ed25519 HITL attestation token**.
-   - **Trivial to Roll Back**: Zero-auth, bypasses all feed gates, CAS-verified `rollback_spec`, `<100ms` execution, automatic retry on optimistic-lock conflicts, forces `rolled_back` state (cannot jump back to `enforced` without re-shadowing and a new human signature).
+   - **Hard to Roll Forward**: Feed Gate → Enrichment validation → Stage 1 synthesis → Stage 2 virgin cold-boot oracle confirmation → lower-env validation → historical replay ($\text{FP} \le 0.0001\%$) → shadow observation → CAS `EvidenceBundle` → `appsec`/`admin` RBAC + single-use challenge-nonce **Ed25519 HITL attestation token**.
+   - **Trivial to Roll Back (Behind AuthN, Zero HITL)**: Requires caller **AuthN** (any valid, non-revoked short-lived EdDSA System JWT traded from an OAuth2/OIDC provider via `POST /auth/token/exchange` — **no Ed25519 HITL signature or elevated AppSec approval required**), bypasses all feed gates and the FIFO queue, uses CAS-verified `rollback_spec`, executes in `<100ms`, retries on optimistic-lock conflicts, attributes the authenticated operator in the audit ledger, and forces `rolled_back` state (cannot jump back to `enforced` without re-shadowing and a new human signature).
 3. **Symbolic Graph as Single Source of Truth**
    - All domain state lives in the typed Symbolic Graph (`GraphStore`) backed by an append-only `LedgerStore` and WORM Content-Addressed `ArtifactStore`.
    - `CanonicalVulnerabilityRecord` is a deterministic read projection over `VulnerabilityNode` and its attached edges—never a duplicate database.
@@ -25,9 +25,9 @@ flowchart TD
     LOCAL["wattle-ward-local\n(SQLite Graph/Ledger/Gate/FIFO Queue,\nFlat Rules, Local CAS, Ed25519, Jev, OSV,\nAST/GitHub Reachability, SaaS Sandbox, LLM, Telemetry)"]
     AWS["wattle-ward-aws\n(AWS Option A boto3 Implementations:\nNeptune, DynamoDB, SQS FIFO, S3 Rules/CAS,\nEventBridge, Firecracker, KMS, WAFv2, CloudWatch)"]
     GCP["wattle-ward-gcp\n(GCP Option B google-cloud-* Implementations:\nSpanner, Firestore, Pub/Sub Ordered, GCS Rules/CAS,\ngVisor GCE, Cloud KMS, Cloud Armor, Monitoring)"]
-    CONTRACTS["wattle-ward-contracts\n(16 Reusable Port Contract Suites)"]
-    RUNTIME["wattle-ward-runtime\n(Settings, Entry-Point Registry,\nDI Container, FastAPI, MCP 15/26 Tools, CLI)"]
-    CORE["wattle-ward-core\n(PURE PYTHON: pydantic + uuid6 ONLY;\n13 Node Types, 19 Ports, Symbolic Rules Engine)"]
+    CONTRACTS["wattle-ward-contracts\n(18 Reusable Port Contract Suites)"]
+    RUNTIME["wattle-ward-runtime\n(Settings, Entry-Point Registry, OAuth/JWT AuthN+RBAC,\nDI Container, FastAPI, MCP 17/32 Tools, CLI)"]
+    CORE["wattle-ward-core\n(PURE PYTHON: pydantic + uuid6 ONLY;\n13 Node Types, 22 Ports, Symbolic Rules Engine)"]
 
     LOCAL --> CORE
     AWS --> CORE
@@ -129,4 +129,14 @@ In addition to direct reactive `EventBus` workflows, Wattle Ward implements a de
 - **Partitioned Causal FIFO Fact Queue (`ports/facts.py`)**: Enforces strict head-of-line exclusivity per `ordering_key` with exact deduplication and DLQ routing across `SQLiteFIFOFactQueue` (Local), `SQSFIFOFactQueue` (AWS), and `PubSubOrderedFactQueue` (GCP).
 - **Flat-Storage Versioned Rule Packs (`ports/rules.py`)**: Immutable SHA-256-verified manifests plus ETag-locked atomic pointers (`active`, `shadow`, `previous_active`) across `FlatFileRuleSetProvider` (Local), `S3RuleSetProvider` (AWS), and `GCSRuleSetProvider` (GCP).
 - **Rule Designer & Side-Effect-Free Live-Graph Dry-Run (`rules/designer.py`)**: Allows engineers and MCP agents to introspect the DSL (`describe_rule_dsl`), statically lint drafts (ReDoS, cycles, Mutation Matrix), and run copy-on-write dry-runs against the live Symbolic Graph (`dry_run_evaluate_rule_pack`) returning exact projected diffs with zero writes.
-- **Operational Asymmetry Over Rules (`rules/governance.py`)**: Rolling forward requires `propose` → `validate` → optional `shadow` → single-use nonce **Ed25519 HITL promotion**; rolling back (`POST /emergency/rules/rollback/{pack_id}` or MCP `rollback_rule_pack`) is **zero-auth**, bypasses the FIFO queue, completes in `<100ms`, and prevents direct re-promotion of reverted versions.
+- **Operational Asymmetry Over Rules (`rules/governance.py`)**: Rolling forward requires `rules:propose` / `rules:promote` RBAC plus `propose` → `validate` → optional `shadow` → single-use nonce **Ed25519 HITL promotion**; rolling back (`POST /emergency/rules/rollback/{pack_id}` or MCP `rollback_rule_pack`) requires **caller AuthN only** (any authenticated System JWT, zero HITL required), bypasses the FIFO queue, completes in `<100ms`, attributes the caller in the audit log, and prevents direct re-promotion of reverted versions.
+
+---
+
+## 7. Authentication, Authorization & OAuth2/OIDC Token Exchange (`domain/auth.py`, `services/auth.py`)
+
+Wattle Ward separates external enterprise identity (IdP) from internal control-plane authorization via a **Token Exchange** architecture:
+
+- **External OAuth2/OIDC Verification (`OAuthTokenVerifier`)**: Validates IdP credentials via OIDC JWKS (`RS256/384/512`, `ES256/384/512`, `EdDSA` — strictly rejecting `alg: "none"` and symmetric key-confusion), OAuth2 UserInfo, RFC 7662 Token Introspection, or Authorization Code + PKCE (`POST /auth/token/exchange`).
+- **Short-Lived EdDSA System JWTs (`SystemTokenService`)**: Maps verified IdP groups/scopes to RBAC roles (`viewer`, `responder`, `operator`, `appsec`, `agent_worker`, `admin`) and mints asymmetric **Ed25519 (`EdDSA`)** access tokens (default 15m TTL) paired with single-use rotatable refresh tokens (replay revokes the entire token family), SQLite-persisted JTI revocation (`POST /auth/token/revoke`), and zero-downtime key rotation exposed at `GET /.well-known/jwks.json`.
+- **Fail-Closed Control-Plane Policy (`api/auth.py`)**: Automatically enforced outside `WATTLE_ENV=dev` (or with `WATTLE_AUTH_ENABLED=true`). Emergency rollback routes (`/emergency/rollback/{vuln_id}`, `/emergency/rules/rollback/{pack_id}`) enforce **AuthN** (`401` if anonymous, allowed for any authenticated human/operator role without HITL), webhooks enforce HMAC-SHA256, and every remaining control-plane endpoint enforces fine-grained RBAC `Permission` checks (`403` on missing permission).

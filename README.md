@@ -6,13 +6,13 @@
 ![Typechecked mypy strict](https://img.shields.io/badge/mypy-strict-2A6DB2)
 ![Linter ruff](https://img.shields.io/badge/lint-ruff-D7FF64?labelColor=261230)
 
-**Wattle Ward** is an agentic vulnerability triage, reproduction, and deterministic mitigation platform written in Python 3.12. It connects external security and infrastructure signals to an auditable **Symbolic Graph**, verifies exploitability in isolated sandboxes, synthesizes and shadow-tests edge mitigations, and governs production changes with cryptographic human-in-the-loop sign-off and instant zero-auth rollback.
+**Wattle Ward** is an agentic vulnerability triage, reproduction, and deterministic mitigation platform written in Python 3.12. It connects external security and infrastructure signals to an auditable **Symbolic Graph**, verifies exploitability in isolated sandboxes, synthesizes and shadow-tests edge mitigations, and governs production changes with OAuth2/OIDC-backed RBAC, cryptographic Ed25519 human-in-the-loop sign-off, and instant AuthN-gated (`<100ms`, zero-HITL) rollback.
 
 <p align="center">
   <img src="docs/soc-console.png" alt="Wattle Ward SOC Symbolic Operations Console showing the live interactive Symbolic Graph, Top 10 Severe Vulnerabilities tracker, and real-time streaming workflow feed" width="100%" />
 </p>
 <p align="center">
-  <em>Wattle Ward SOC Operations Console — live Symbolic Graph topology, Top 10 severe vulnerability tracker with zero-auth rollback, and real-time SSE workflow stream (served directly by <code>wattle-ward serve</code> at <code>/</code>).</em>
+  <em>Wattle Ward SOC Operations Console — live Symbolic Graph topology, Top 10 severe vulnerability tracker with instant AuthN-gated rollback, and real-time SSE workflow stream (served directly by <code>wattle-ward serve</code> at <code>/</code>).</em>
 </p>
 
 ---
@@ -26,7 +26,7 @@ Production security automation sits between two failure modes:
 
 **Wattle Ward combines both planes behind a hard boundary:**
 - The **Neural / Probabilistic Plane** (calibrated classifiers like Jev System One, CVE research agents, synthesis/defense/remediation LLM agents) is strictly **unprivileged**. It handles high-ambiguity classification and creative artifact generation—emitting only typed proposals (`DecisionModelOutput`, `repro.sh`, `OracleSpec`, candidate WAF rules, `rollback_spec`, unified diffs).
-- The **Deterministic Symbolic Plane** (`wattle-ward-core`) owns **ground truth, verification, and authority**. It resolves blast radius over a typed Symbolic Graph, executes proposed artifacts in virgin sandboxes against objective pass/fail oracles, enforces field-level mutation policies, verifies hardware-key Ed25519 attestations, and guarantees `<100ms` zero-auth rollback.
+- The **Deterministic Symbolic Plane** (`wattle-ward-core`) owns **ground truth, verification, and authority**. It resolves blast radius over a typed Symbolic Graph, executes proposed artifacts in virgin sandboxes against objective pass/fail oracles, enforces field-level mutation policies, verifies OAuth-exchanged EdDSA System JWTs and hardware-key Ed25519 attestations, and guarantees `<100ms` AuthN-gated rollback without HITL friction.
 
 In short: **neural models do the searching and drafting; symbolic systems do the proving and enforcing.**
 
@@ -55,7 +55,7 @@ flowchart LR
         S2["Stage 2 Virgin Cold-Boot Oracle Validation"]
         HITL["Ed25519 Single-Use Nonce HITL Gate"]
         NRG["Naked Repro Gate & CI Regression Corpus"]
-        RB["Zero-Auth Atomic Rollback (<100ms)"]
+        RB["AuthN-Gated Atomic Rollback (<100ms, Zero HITL)"]
     end
 
     subgraph Neural["4. Unprivileged Neural Plane"]
@@ -67,7 +67,7 @@ flowchart LR
     subgraph Surfaces["5. Execution, Edge & Interfaces"]
         SBX["Isolated Sandbox (Self-Hosted or SaaS Staging)"]
         EDGE["Edge Enforcer (Shadow -> Enforced)"]
-        OBS["FastAPI + MCP (15 readonly / 26 full) + Telemetry"]
+        OBS["FastAPI (OAuth -> EdDSA JWT) + MCP (17 readonly / 32 full) + Telemetry"]
     end
 
     F1 & F2 --> G1
@@ -97,8 +97,8 @@ flowchart LR
 
 ### 1. Operational Asymmetry: Hard to Roll Forward, Trivial to Roll Back
 In production security, **false-positive outages hurt immediately** while rolling forward can afford rigorous gating. Wattle Ward encodes this asymmetry into the control plane itself:
-- **Rolling forward** (both WAF/eBPF mitigations and Symbolic Rule Packs) requires multi-stage objective validation, shadow evaluation, content-addressed evidence, and a short-lived, single-use Ed25519 HITL attestation token verified against an authorized AppSec public key.
-- **Rolling back** (`POST /emergency/rollback/{vuln_id}`, `POST /emergency/rules/rollback/{pack_id}`, or automated 30-second circuit breakers) is **intentionally zero-auth**, bypasses feed debounce gates and the FIFO fact queue, retries across optimistic concurrency conflicts so benign writes can never block an emergency revert, executes in `<100ms`, and marks the reverted artifact `rolled_back` so it cannot silently re-enable without fresh human sign-off.
+- **Rolling forward** (both WAF/eBPF mitigations and Symbolic Rule Packs) requires `appsec`/`admin` RBAC authorization, multi-stage objective validation, shadow evaluation, content-addressed evidence, and a short-lived, single-use Ed25519 HITL attestation token verified against an authorized AppSec public key.
+- **Rolling back** (`POST /emergency/rollback/{vuln_id}`, `POST /emergency/rules/rollback/{pack_id}`, or automated 30-second circuit breakers) is **gated strictly by caller AuthN** (any valid, non-revoked EdDSA System JWT traded from an external OAuth2/OIDC provider via `POST /auth/token/exchange` — **zero Ed25519 HITL approval or elevated AppSec role required**). It blocks anonymous rollback abuse while bypassing feed debounce gates and the FIFO fact queue, retries across optimistic concurrency conflicts so benign writes can never block an emergency revert, executes in `<100ms`, attributes the authenticated operator in the immutable audit ledger, and marks the reverted artifact `rolled_back` so it cannot silently re-enable without fresh human sign-off.
 
 ### 2. Symbolic Graph as Single Source of Truth + "Check My Work" Traces
 Rather than scattering posture across a vulnerability tracker, a CMDB, and prompt context windows, all 13 domain entities (`ApplicationNode`, per-app `EnvironmentNode`, `ServiceNode`, `EndpointNode`, `DeploymentNode`, `PRNode`, `VulnerabilityNode`, `OracleNode`, `ControlNode`, `ProjectNode`, `ThreatModelNode`, `ADRNode`, `TicketNode`) live in one typed graph—**one schema file per node type** with read-time schema upcasters for zero-downtime evolution.

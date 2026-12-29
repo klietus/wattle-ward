@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from wattle_ward_core.domain.auth import OAuthRoleMapping, Role
 from wattle_ward_core.domain.enums import (
     DebounceMode,
     GateAction,
@@ -30,6 +31,7 @@ from wattle_ward_core.governance.rollback import ZeroAuthRollbackEngine
 from wattle_ward_core.ingestion.gate import FeedDecisionGateEngine
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
+from wattle_ward_core.ports.auth import OAuthTokenVerifier, SystemTokenService
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import RepoInspector
 from wattle_ward_core.ports.execution import (
@@ -56,6 +58,7 @@ from wattle_ward_core.services.agent_tasks import (
     WORKFLOW_TO_TASK_KIND,
     AgentTaskCoordinator,
 )
+from wattle_ward_core.services.auth import AuthService
 from wattle_ward_core.services.environment_resolver import EnvironmentTargetResolver
 from wattle_ward_core.services.graph_service import SymbolicGraphService
 from wattle_ward_core.services.inheritance import PRContextInheritanceService
@@ -146,6 +149,7 @@ class WattleWardContainer:
         decision_model_override: CalibratedDecisionModel | None = None,
         metrics_provider_override: MetricsProvider | None = None,
         telemetry_override: TelemetryProvider | None = None,
+        oauth_verifier_override: OAuthTokenVerifier | None = None,
         calibrations: dict[str, FeedGateCalibration] | None = None,
     ) -> None:
         self.settings = settings or WattleWardSettings()
@@ -206,6 +210,36 @@ class WattleWardContainer:
         )
         self.agent_task_queue: AgentTaskQueue = self.registry.build_agent_task_queue(
             self.settings.agent_task_queue_backend, cfg
+        )
+        self.system_token_service: SystemTokenService = self.registry.build_system_token_service(
+            self.settings.auth_backend, cfg
+        )
+        self.oauth_token_verifier: OAuthTokenVerifier = (
+            oauth_verifier_override
+            or self.registry.build_oauth_token_verifier(self.settings.auth_backend, cfg)
+        )
+        self.auth_service = AuthService(
+            token_service=self.system_token_service,
+            oauth_verifier=self.oauth_token_verifier,
+            role_mapping=OAuthRoleMapping(
+                default_role=Role(self.settings.oauth_default_role),
+                admin_groups=[
+                    g.strip() for g in self.settings.oauth_admin_groups.split(",") if g.strip()
+                ],
+                appsec_groups=[
+                    g.strip() for g in self.settings.oauth_appsec_groups.split(",") if g.strip()
+                ],
+                operator_groups=[
+                    g.strip() for g in self.settings.oauth_operator_groups.split(",") if g.strip()
+                ],
+                responder_groups=[
+                    g.strip() for g in self.settings.oauth_responder_groups.split(",") if g.strip()
+                ],
+                agent_groups=[
+                    g.strip() for g in self.settings.oauth_agent_groups.split(",") if g.strip()
+                ],
+            ),
+            telemetry=self.telemetry,
         )
 
         self.decision_model: CalibratedDecisionModel = (
@@ -606,6 +640,7 @@ class WattleWardContainer:
             await self.fact_queue.initialize()
             await self.scheduler_lease_store.initialize()
             await self.agent_task_queue.initialize()
+            await self.system_token_service.initialize()
             if self.settings.preload_default_rules:
                 await preload_default_rule_packs(self.rule_set_provider)
             self._started = True
@@ -614,6 +649,7 @@ class WattleWardContainer:
         if self._started:
             self.telemetry.flush()
             self.telemetry.close()
+            await self.system_token_service.close()
             await self.agent_task_queue.close()
             await self.scheduler_lease_store.close()
             await self.fact_queue.close()

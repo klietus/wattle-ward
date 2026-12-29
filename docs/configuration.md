@@ -8,18 +8,61 @@ Wattle Ward uses 12-factor configuration via `WattleWardSettings` (`packages/wat
 
 | Environment Variable | Default | Description |
 |---|---|---|
-| `WATTLE_ENV` | `dev` | Runtime environment (`dev`, `staging`, `prod`). Outside `dev`, `WATTLE_WEBHOOK_SECRET` is mandatory for `/webhooks/*`. |
+| `WATTLE_ENV` | `dev` | Runtime environment (`dev`, `staging`, `prod`). Outside `dev`, `WATTLE_WEBHOOK_SECRET` is mandatory for `/webhooks/*` and OAuth/JWT AuthN + RBAC AuthZ are enabled by default (fail-closed). |
 | `WATTLE_HOST` | `127.0.0.1` | Bind address for `wattle-ward serve` (set to `0.0.0.0` in containers). |
 | `WATTLE_PORT` | `8000` | Listen port for `wattle-ward serve`. |
 | `WATTLE_DATA_DIR` | `<tempdir>/wattle-ward` | Local directory for SQLite WAL DB (`wattle_ward.db`) and WORM CAS (`cas/`). Use `:memory:` for ephemeral runs/tests. |
-| `WATTLE_WEBHOOK_SECRET` | *(unset)* | Shared HMAC-SHA256 secret verifying `X-Wattle-Signature-256` / `X-Hub-Signature-256` on `/webhooks/*`. Ignored on `/emergency/rollback/{vuln_id}` (intentionally zero-auth). |
-| `WATTLE_MCP_MODE` | `readonly` | Default MCP privilege scope (`readonly` = 15 query/designer/dry-run tools, `full` = all 27 tools). Overridden by `--mode`. |
+| `WATTLE_WEBHOOK_SECRET` | *(unset)* | Shared HMAC-SHA256 secret verifying `X-Wattle-Signature-256` / `X-Hub-Signature-256` on `/webhooks/*`. Emergency rollback endpoints (`/emergency/rollback/{vuln_id}`, `/emergency/rules/rollback/{pack_id}`) authenticate via System JWT Bearer AuthN rather than webhook HMAC. |
+| `WATTLE_MCP_MODE` | `readonly` | Default MCP privilege scope (`readonly` = 17 query/designer/status tools, `full` = all 32 tools). Overridden by `--mode`. |
 | `WATTLE_MAX_HOPS` | `8` | Maximum reactive `EventBus` cascade hops before `LoopLimitExceededError` halts recursion. |
 | `WATTLE_HITL_TOKEN_TTL_SECONDS` | `3600` | Expiry window (seconds) for Ed25519 HITL enforcement signing challenges and tokens. |
 | `WATTLE_AUTHORIZED_KEYS_PATH` | *(unset)* | Optional path to JSON file containing authorized AppSec Ed25519 public keys (`[{"signer_identity", "key_id", "public_key_hex"|"public_key_b64"}]`) loaded automatically on startup. |
 | `WATTLE_ENABLE_REACTIVE_WORKFLOWS` | `true` | Automatically registers default reactive workflow subscriptions on startup. |
 | `WATTLE_SERVE_BACKGROUND_LOOPS` | `true` | Runs periodic debounce flushing, `FactQueue` reconciliation, and outbox replay inside `wattle-ward serve` lifespan. |
 | `WATTLE_SERVE_BACKGROUND_INTERVAL_S` | `5.0` | Poll interval (seconds) for the `wattle-ward serve` background maintenance loop. |
+
+---
+
+## AuthN / AuthZ & OAuth2 / OIDC → System JWT Settings
+
+Control-plane endpoints (including `/emergency/rollback/{vuln_id}` and `/emergency/rules/rollback/{pack_id}`) enforce **OAuth2/OIDC → short-lived EdDSA System JWT** AuthN and fine-grained RBAC AuthZ automatically when `WATTLE_ENV != dev` (or whenever `WATTLE_AUTH_ENABLED=true`).
+
+| Environment Variable | Default | Description |
+|---|---|---|
+| `WATTLE_AUTH_ENABLED` | *(auto: `false` in `dev`, `true` in `staging`/`prod`)* | Explicitly enable or disable HTTP AuthN/AuthZ middleware. |
+| `WATTLE_AUTH_BACKEND` | `local` | Adapter provider supplying `SystemTokenService` and `OAuthTokenVerifier`. |
+| `WATTLE_JWT_ISSUER` | `wattle-ward` | Expected `iss` claim on minted and verified System JWTs. |
+| `WATTLE_JWT_AUDIENCE` | `wattle-ward-api` | Expected `aud` claim on minted and verified System JWTs. |
+| `WATTLE_JWT_ACCESS_TTL_SECONDS` | `900` | Short-lived EdDSA access JWT lifetime in seconds (60–3600; 15 min default). |
+| `WATTLE_JWT_REFRESH_TTL_SECONDS` | `604800` | Rotatable single-use refresh token lifetime in seconds (7 days default). |
+| `WATTLE_JWT_KEY_PATH` | *(ephemeral in-memory)* | Path to persist/load the Ed25519 PKCS#8 signing key (`0600`). |
+| `WATTLE_OAUTH_PROVIDER` | `oidc` | Logical external IdP label (`okta`, `auth0`, `google`, `github`, `keycloak`, `oidc`). |
+| `WATTLE_OAUTH_ISSUER` | *(unset)* | Expected external OIDC `iss` claim when verifying IdP JWTs via JWKS. |
+| `WATTLE_OAUTH_AUDIENCE` | *(unset)* | Expected external OIDC `aud` claim when verifying IdP JWTs via JWKS. |
+| `WATTLE_OAUTH_CLIENT_ID` | *(unset)* | OAuth2 client ID used for Authorization Code + PKCE and RFC 7662 introspection. |
+| `WATTLE_OAUTH_CLIENT_SECRET` | *(unset)* | OAuth2 client secret (never commit or log). |
+| `WATTLE_OAUTH_AUTHORIZE_URL` | *(unset)* | IdP authorization URL exposed via `GET /auth/oauth/authorize-url`. |
+| `WATTLE_OAUTH_TOKEN_URL` | *(unset)* | IdP token URL for `grant_type=authorization_code` exchange. |
+| `WATTLE_OAUTH_JWKS_URL` | *(unset)* | IdP JWKS URL (`RS256/384/512`, `ES256/384/512`, `EdDSA`; `none`/`HS*` rejected). |
+| `WATTLE_OAUTH_USERINFO_URL` | *(unset)* | OAuth2 UserInfo endpoint for opaque access tokens. |
+| `WATTLE_OAUTH_INTROSPECTION_URL` | *(unset)* | RFC 7662 token introspection endpoint for opaque access tokens. |
+| `WATTLE_OAUTH_ALLOW_DEV_TOKENS` | `false` | Allows `dev-oauth:<sub_id>:<groups>` tokens **only** when `WATTLE_ENV=dev` (unconditionally disabled in `staging`/`prod`). |
+| `WATTLE_OAUTH_DEFAULT_ROLE` | `viewer` | Fallback RBAC role when an authenticated IdP user matches no group mapping. |
+| `WATTLE_OAUTH_ADMIN_GROUPS` | `wattle-admin,security-admins` | IdP groups mapped to `admin`. |
+| `WATTLE_OAUTH_APPSEC_GROUPS` | `wattle-appsec,appsec` | IdP groups mapped to `appsec`. |
+| `WATTLE_OAUTH_OPERATOR_GROUPS` | `wattle-operator,sre,ops` | IdP groups mapped to `operator`. |
+| `WATTLE_OAUTH_RESPONDER_GROUPS` | `wattle-responder,soc,oncall` | IdP groups mapped to `responder`. |
+| `WATTLE_OAUTH_AGENT_GROUPS` | `wattle-agent,automation-agents` | IdP groups mapped to `agent_worker`. |
+
+### Durable Agent Task Queue & Workflow Status Settings
+
+| Environment Variable | Default | Description |
+|---|---|---|
+| `WATTLE_AGENT_TASK_QUEUE_BACKEND` | `local` | Durable task queue & workflow run store (`local` SQLite, `aws` DynamoDB, `gcp` Firestore). |
+| `WATTLE_WORKFLOW_EXECUTION_MODE` | `sync` | `sync` (inline tracked runs) or `async_queue` (non-blocking `AgentTaskQueue` dispatch). |
+| `WATTLE_AGENT_TASK_LEASE_SECONDS` | `120.0` | Default lease duration for claimed agent tasks. |
+| `WATTLE_AGENT_TASK_MAX_IN_FLIGHT_PER_GROUP` | `1` | Max concurrent in-flight agent tasks per `concurrency_group` (e.g. staging environment). |
+| `WATTLE_AGENT_TASK_REAP_INTERVAL_S` | `15.0` | Scheduled `agent_task_reaper` interval for expired lease recovery. |
 
 ---
 

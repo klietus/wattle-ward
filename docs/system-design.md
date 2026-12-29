@@ -25,7 +25,7 @@ This platform enforces a strict separation between probabilistic reasoning and d
 To ensure operational stability and safety in mission-critical environments:
 
 - **Hard to Roll Forward**: Transitioning any mitigation from shadow mode to active production enforcement requires an exhaustive evidence chain, zero-defect execution against an independent cold-boot verification oracle, passing a production-replay false-positive threshold, and a cryptographically signed Human-in-the-Loop (HITL) attestation token.
-- **Trivial to Roll Back**: Reverting an active mitigation requires no elevated credentials or attestation tokens. Rollbacks can be executed instantly and unauthenticated via automated circuit-breaker telemetry triggers (e.g., latency spikes, 5xx rate elevation) or via a single-command operator override. Rollbacks execute deterministic reversal scripts atomically and record structured audit logs.
+- **Trivial to Roll Back (Behind AuthN, Zero HITL)**: Reverting an active mitigation requires no elevated AppSec approval or Ed25519 HITL attestation tokens. Rollbacks can be executed instantly via automated circuit-breaker telemetry triggers (e.g., latency spikes, 5xx rate elevation) or via a single-command override by any **authenticated** operator (valid short-lived EdDSA System JWT traded from OAuth2/OIDC — blocking anonymous rollback abuse). Rollbacks execute deterministic reversal scripts atomically and record structured audit logs attributing the caller.
 
 | Dimension | Neural / Agentic Plane | Deterministic Systems Plane |
 |---|---|---|
@@ -209,7 +209,7 @@ $$\text{False Positive Rate} = \frac{\text{Interception of Valid Historical Tran
     ▼                                                               ▼
 Normal Operations                                 Anomaly Detected (5xx / Latency)
                                                                     │
-                                                  Zero-Auth Circuit Breaker Triggered
+                                                  Circuit Breaker Triggered (Zero HITL)
                                                                     │
                                                                     ▼
                                                   IMMEDIATE ATOMIC ROLLBACK
@@ -265,13 +265,13 @@ Active enforcement is blocked at the gateway configuration layer unless accompan
 
 Agents, control plane APIs, and automated systems lack the private key material required to craft this token. Production ingress controllers reject any mitigation rollout without verifying this cryptographic payload against the internal AppSec public keyset.
 
-### Unrestricted, Instant Rollback Engine
+### Instant Rollback Engine (Behind AuthN, Zero HITL)
 
-While promotion requires multi-party verification and PKI tokens, rollbacks are fully decoupled from authorization constraints:
+While promotion requires `appsec`/`admin` RBAC, multi-party verification, and Ed25519 HITL PKI tokens, rollbacks require **only caller AuthN** (a valid, non-revoked System JWT) and zero HITL sign-off:
 
 - **Trigger Conditions**:
   - *Automated*: Gateway 5xx rate increases by $\ge 0.05\%$, or p99 latency increases by $\ge 5\text{ms}$ sustained for 30 seconds.
-  - *Manual*: An engineer or on-call developer invokes a single unauthenticated rollback hook via terminal, web console, or MCP tool.
+  - *Manual*: Any authenticated engineer or on-call developer invokes the rollback endpoint with their OAuth-exchanged System JWT via terminal, web console, or MCP tool (anonymous unauthenticated callers are rejected with `401 Unauthorized`).
 - **Execution**: Production nodes immediately execute the pre-verified `rollback_spec`, unbinding the filter in $<100\text{ms}$.
 - **Post-Rollback State**: Mitigation state is instantly forced to `rolled_back`. Re-enabling the rule requires entering the complete shadow pipeline again and acquiring a new human attestation signature.
 
@@ -408,7 +408,7 @@ Every workflow dispatch is keyed by `(node_id, state_version_hash)` for idempote
 - **Phase 1 — Symbolic Graph Core & Read-Only Watchers (Weeks 1–4)**: Typed graph store, immutable `(node_id, state_version_hash)` event log, GitHub/Docs-as-Code & Jira/Project watchers, single-direction MCP query server.
 - **Phase 2 — PR Lineage, Upstream Context Inheritance & Reasoning Traces (Weeks 5–8)**: PR ingestion with inherited upstream compliance/invariants/oracles and mandatory deterministic reasoning traces.
 - **Phase 3 — Air-Gapped MicroVM Sandbox & Naked Repro Gate (Weeks 9–14)**: Two-stage isolated runner backed by CI/CD container snapshots plus automated Naked Repro Gate.
-- **Phase 4 — Synthesized Controls, HITL Attestation & Reactive Bus (Weeks 15–18)**: Policy/Control watcher, shadow-mode WAF/eBPF synthesis, historical replay, Ed25519 HITL attestation tokens, and zero-auth atomic rollback circuit breaker.
+- **Phase 4 — Synthesized Controls, HITL Attestation & Reactive Bus (Weeks 15–18)**: Policy/Control watcher, shadow-mode WAF/eBPF synthesis, historical replay, Ed25519 HITL attestation tokens, OAuth2/OIDC → System JWT AuthN/AuthZ, and AuthN-gated `<100ms` atomic rollback circuit breaker.
 - **Phase 5 — SOC War-Room Voice Layer & Live Topology Display (Weeks 19–22)**: Full-duplex voice/TTS gateway subscribing to high-consequence bus events, paired with live rotating force-directed graph visualization.
 
 ### Deterministic Node Mutation Matrix
@@ -473,7 +473,7 @@ Every workflow dispatch is keyed by `(node_id, state_version_hash)` for idempote
 │                         ENFORCEMENT & ROLLBACK CONTROL PLANE                           │
 │ • AWS KMS / FIDO2 Ed25519 Token Verification Gate (Blocks unauthorized push)          │
 │ • Target Edge Enforcers: AWS WAF, Envoy WASM on EKS, Cilium / Tetragon eBPF DS         │
-│ • Zero-Auth Atomic Rollback: CloudWatch Metric Alarms ──► Immediate Inversion (<100ms)│
+│ • AuthN-Gated Atomic Rollback: CloudWatch Metric Alarms ──► Immediate Inversion (<100ms)│
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -524,6 +524,6 @@ Every workflow dispatch is keyed by `(node_id, state_version_hash)` for idempote
 │                         ENFORCEMENT & ROLLBACK CONTROL PLANE                           │
 │ • Cloud KMS / WebAuthn Ed25519 Token Verification Gate (Rejects unverified rollouts)   │
 │ • Target Edge Enforcers: Cloud Armor Security Policy, Traffic Director WASM, GKE eBPF  │
-│ • Zero-Auth Atomic Rollback: Cloud Monitoring Alert Policy ──► Cloud Function (<100ms) │
+│ • AuthN-Gated Atomic Rollback: Cloud Monitoring Alert Policy ──► Cloud Function (<100ms)│
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```

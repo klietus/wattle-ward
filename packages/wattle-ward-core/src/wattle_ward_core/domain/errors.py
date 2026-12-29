@@ -47,6 +47,14 @@ class WebhookSignatureError(WattleWardError):
     """Raised when an external webhook HMAC signature is missing or invalid."""
 
 
+class AuthenticationError(WattleWardError):
+    """Raised when AuthN fails (missing, expired, revoked, or cryptographically invalid token)."""
+
+
+class AuthorizationError(WattleWardError):
+    """Raised when an authenticated principal lacks required RBAC AuthZ permissions."""
+
+
 class DecisionModelError(WattleWardError):
     """Raised when a CalibratedDecisionModel adapter times out or fails."""
 

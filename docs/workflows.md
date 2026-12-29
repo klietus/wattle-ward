@@ -19,7 +19,7 @@ flowchart TD
     REM["8. CodeRemediationWorkflow\n(Correlate -> Patch -> Isolated Oracle + Regression Test)"]
     NRG["9. Naked Repro Gate (PR Merged)\n(Clean Sandbox controls=[] -> Retire or Lock Stopgap)"]
     CI["10. CI/CD Regression Gate\n(All Service OracleNodes vs. Release Candidate)"]
-    RB["Emergency Zero-Auth Rollback\n(Manual / 30s Circuit Breaker -> <100ms -> ROLLED_BACK)"]
+    RB["Emergency AuthN-Gated Rollback\n(Authenticated Operator / 30s Circuit Breaker -> <100ms -> ROLLED_BACK)"]
 
     FEED --> GATE --> INTAKE --> ENRICH
     ENRICH -- "Not Applicable" --> SKIP
@@ -100,11 +100,11 @@ Implements Section 3's `Correlate -> Fix -> Test` loop:
 
 ---
 
-## Workflow 7: Zero-Auth Atomic Rollback & Circuit Breaker (`governance/rollback.py`, `governance/circuit_breaker.py`)
+## Workflow 7: AuthN-Gated Atomic Rollback & Circuit Breaker (`governance/rollback.py`, `governance/circuit_breaker.py`)
 
-- **Manual Trigger**: `POST /emergency/rollback/{vuln_id}` or MCP `abort_mitigation_rollback(vuln_id, reason)` — **zero authentication**, bypasses all feed gates.
+- **Manual Trigger**: `POST /emergency/rollback/{vuln_id}` (behind **AuthN** — requires a valid, non-revoked OAuth-exchanged EdDSA System JWT; **zero Ed25519 HITL approval required**, bypasses all feed gates and FIFO queue) or MCP `abort_mitigation_rollback(vuln_id, reason)`.
 - **Automated Circuit Breaker**: `CircuitBreakerMonitor` watches `GatewayTelemetrySample` streams and triggers rollback automatically if `error_5xx_delta_pct >= 0.05` or `p99_latency_delta_ms >= 5.0` sustained for `>= 30s`.
-- **Atomic Execution**: Verifies `rollback_spec` SHA-256 against CAS, unbinds edge filter (`<100ms` SLO), retries across `ConcurrencyConflictError` so concurrent telemetry updates can never block a revert, forces `ControlNode -> rolled_back`, re-opens exposure alerts, emits repeated-rollback anomaly telemetry, and persists a `RollbackReceipt`.
+- **Atomic Execution**: Verifies `rollback_spec` SHA-256 against CAS, unbinds edge filter (`<100ms` SLO), retries across `ConcurrencyConflictError` so concurrent telemetry updates can never block a revert, forces `ControlNode -> rolled_back`, re-opens exposure alerts, emits repeated-rollback anomaly telemetry, and persists a `RollbackReceipt` attributing the authenticated operator.
 
 ---
 
@@ -116,7 +116,7 @@ Implements Section 3's `Correlate -> Fix -> Test` loop:
 4. **Designer, Live-Graph Dry-Run & Governed Lifecycle**:
    - Engineers and MCP agents call `describe_rule_dsl` and `dry_run_evaluate_rule_pack` (zero writes via `DryRunOverlayGraphStore`) to preview exact projected diffs and `baseline_diff_vs_active`.
    - `propose_pack` → `validate_proposal` → optional `deploy_shadow_pack` → `request_promotion_challenge` → **Ed25519 signed `promote_rule_pack`** atomically swaps the active pointer.
-   - `POST /emergency/rules/rollback/{pack_id}` or MCP `rollback_rule_pack` executes a **zero-auth `<100ms`** atomic revert bypassing the FIFO queue and marking the reverted version `rolled_back`.
+   - `POST /emergency/rules/rollback/{pack_id}` (behind **AuthN**, zero HITL required) or MCP `rollback_rule_pack` executes a **`<100ms`** atomic revert bypassing the FIFO queue, attributing the authenticated caller, and marking the reverted version `rolled_back`.
 
 ---
 
