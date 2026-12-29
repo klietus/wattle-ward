@@ -44,6 +44,46 @@ Every external webhook (`/webhooks/findings`, `/webhooks/github`, `/webhooks/doc
 
 ---
 
+## Workflow 1B: Multi-Platform Bug Bounty Digestion (`watchers/bug_bounty.py`, `POST /webhooks/bug-bounty/{platform}`)
+
+External bug bounty submissions from **HackerOne**, **Bugcrowd**, **Intigriti**, **YesWeHack**, and **Generic** webhooks are untrusted attacker-controlled text and pass through a **dual-step neuro-symbolic firewall** before entering the FIFO `FactQueue`:
+
+```mermaid
+flowchart TD
+    HOOK["POST /webhooks/bug-bounty/{platform}\n(HMAC-SHA256 Verified)"]
+    NORM["Platform Parser\n(H1 / Bugcrowd VRT / Intigriti / YWH / Generic)"]
+    S1["Step 1: Deterministic Scanner + Quarantined Safety Classifier\n(Prompt Injection / Jailbreak / Tool Hijack / Exfil / Bidi)"]
+    QU["WORM CAS Quarantine\n(quarantined_unsafe — Step 2 Never Called)"]
+    NA["Filtered Out\n(informational / spam / out_of_scope)"]
+    S2["Step 2: Concurrent Dual-Pass LLM Extraction\n(Pass A Primary + Pass B Skeptical Verifier)"]
+    INT["Deterministic Field Intersection"]
+    JEV["Jev Calibrated Discrepancy Arbiter\n(select_pass_a | select_pass_b | merge_conservative | quarantine)"]
+    QD["WORM CAS Quarantine\n(quarantined_discrepancy)"]
+    FQ["FIFO FactQueue\n(VULNERABILITY_OBSERVED, source_type=bounty)"]
+
+    HOOK --> NORM --> S1
+    S1 -- "Unsafe / Injection" --> QU
+    S1 -- "Non-Actionable" --> NA
+    S1 -- "Safe & Valid" --> S2 --> INT
+    INT -- "Unanimous" --> FQ
+    INT -- "Discrepancy" --> JEV
+    JEV -- "Resolved" --> FQ
+    JEV -- "Quarantined / Service Mismatch" --> QD
+```
+
+1. **Platform Normalization (`BugBountyPlatformParser`)**: Verifies HMAC-SHA256 webhook signature (`X-Wattle-Signature-256`, `X-H1-Signature`, `X-Bugcrowd-Signature`, `X-Intigriti-Signature`, `X-YesWeHack-Signature`) and normalizes platform payloads (including Bugcrowd VRT→CWE and P1–P5 mapping) into a frozen `RawBugBountyReport`.
+2. **Step 1 — Quarantined Safety & Prompt-Injection Gate (`deterministic_safety_scan` + `BugBountySafetyClassifier`)**:
+   - Runs an un-bypassable deterministic scanner for instruction overrides, fake system delimiters, jailbreaks, control-plane tool hijacking (`promote_rule_pack`, `set repro_status = 'confirmed'`), prompt/secret exfiltration, XML delimiter smuggling, and invisible/bidi Unicode obfuscation.
+   - Runs a strictly isolated, zero-tool Step 1 classifier with randomized per-call nonce delimiters (`<untrusted_bounty_<nonce>>`) and fail-closed error handling.
+   - Unsafe reports are **immediately quarantined** in WORM CAS (`status="quarantined_unsafe"`) and **never reach Step 2's LLM ingestion context**; non-actionable reports (`informational`, `duplicate_or_spam`, `out_of_scope`) are filtered cleanly (`status="filtered_non_actionable"`).
+3. **Step 2 — Dual-Pass Sanitized LLM Digestion + Intersection + Jev Arbiter**:
+   - Executes two independent extraction passes concurrently (`pass_a` primary technical extractor + `pass_b` skeptical cross-verifier, optionally on a distinct `WATTLE_BOUNTY_PASS_B_MODEL`) over sanitized text.
+   - Computes exact deterministic field-level intersection (`compute_dual_pass_intersection`). Unanimous reports emit directly without arbitration.
+   - Any field discrepancy invokes **`CalibratedDecisionModel` (Jev)** (`feed_id="bug_bounty_arbiter"`) with `select_pass_a`, `select_pass_b`, `merge_conservative`, and `quarantine_for_review` routes. Below `WATTLE_BOUNTY_ARBITER_CONFIDENCE_FLOOR`, secondary disagreements fall back to conservative intersection while `affected_service` mismatches **fail safe to `quarantined_discrepancy`**.
+4. **Canonical Fact Emission**: Emits a typed `FactEnvelope(fact_type=VULNERABILITY_OBSERVED, payload=VulnerabilityFactPayload(source_type=BOUNTY, ...))` onto `FactQueue` for `FactReconciler` and downstream Enrichment → Two-Stage Verification.
+
+---
+
 ## Workflow 2: Vulnerability Intake & Enrichment (`services/intake.py`, `workflows/enrichment.py`)
 
 1. **`VulnerabilityIntakeService`**: Computes a deterministic structural `dedup_fingerprint` over `(affected_service, endpoint_id, cve_id, cwe_id, affected_package)` under `MutatorPrincipal.INTAKE_AGENT`. Duplicates return the existing node; novel findings mint a UUIDv7 `VulnerabilityNode` (`enrichment_status=pending`).

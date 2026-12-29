@@ -32,8 +32,104 @@ class DeterministicRuleDecisionModel:
     def model_version(self) -> str:
         return self._model_version
 
+    def _decide_bug_bounty_arbiter(
+        self, request: DecisionModelRequest, t0: float
+    ) -> DecisionModelOutput:
+        """Deterministic calibrated adjudication of Pass A vs. Pass B bug bounty discrepancies."""
+        payload = request.event_payload
+        raw_a = payload.get("pass_a")
+        raw_b = payload.get("pass_b")
+        pass_a: dict[str, Any] = raw_a if isinstance(raw_a, dict) else {}
+        pass_b: dict[str, Any] = raw_b if isinstance(raw_b, dict) else {}
+        raw_discs = payload.get("discrepancies")
+        discrepancy_fields = {
+            str(d.get("field_name", ""))
+            for d in (raw_discs if isinstance(raw_discs, list) else [])
+            if isinstance(d, dict)
+        }
+        cwe_hint = str(payload.get("cwe_hint") or "").strip().upper()
+        cve_hint = str(payload.get("cve_hint") or "").strip().upper()
+        asset_hint = str(payload.get("asset_identifier") or "").strip().lower()
+        sev_hint = payload.get("severity_hint")
+
+        def _score_candidate(cand: dict[str, Any]) -> float:
+            score = float(cand.get("confidence", 0.5) or 0.5)
+            cand_cwe = str(cand.get("cwe_id") or "").strip().upper()
+            cand_cve = str(cand.get("cve_id") or "").strip().upper()
+            cand_svc = str(cand.get("affected_service") or "").strip().lower()
+            if cwe_hint and cand_cwe == cwe_hint:
+                score += 0.18
+            if cve_hint and cand_cve == cve_hint:
+                score += 0.15
+            if asset_hint and cand_svc:
+                svc_core = cand_svc.removeprefix("svc-")
+                if svc_core and (svc_core in asset_hint or asset_hint in cand_svc):
+                    score += 0.18
+            if isinstance(sev_hint, (int, float)):
+                cand_sev = float(cand.get("cwe_severity", 5.0) or 5.0)
+                if abs(cand_sev - float(sev_hint)) <= 1.0:
+                    score += 0.12
+            return score
+
+        score_a = _score_candidate(pass_a)
+        score_b = _score_candidate(pass_b)
+        gap = abs(score_a - score_b)
+
+        if gap >= 0.08:
+            chosen = "select_pass_a" if score_a > score_b else "select_pass_b"
+            other = "select_pass_b" if chosen == "select_pass_a" else "select_pass_a"
+            confidence = round(min(0.96, 0.80 + gap * 0.5), 4)
+            rem = round(max(0.0, 1.0 - confidence), 4)
+            probs = {
+                chosen: confidence,
+                other: round(rem * 0.4, 4),
+                "merge_conservative": round(rem * 0.4, 4),
+                "quarantine_for_review": round(rem * 0.2, 4),
+            }
+            action = GateAction.ROUTE
+            rationale = (
+                f"bug_bounty_arbiter_{chosen}_higher_alignment"
+                f"(score_a={score_a:.2f},score_b={score_b:.2f})"
+            )
+        elif "affected_service" in discrepancy_fields:
+            chosen = "quarantine_for_review"
+            confidence = 0.91
+            probs = {
+                "quarantine_for_review": 0.91,
+                "merge_conservative": 0.05,
+                "select_pass_a": 0.02,
+                "select_pass_b": 0.02,
+            }
+            action = GateAction.DEFER
+            rationale = "bug_bounty_arbiter_ambiguous_affected_service_quarantined"
+        else:
+            chosen = "merge_conservative"
+            confidence = 0.86
+            probs = {
+                "merge_conservative": 0.86,
+                "select_pass_a": 0.06,
+                "select_pass_b": 0.06,
+                "quarantine_for_review": 0.02,
+            }
+            action = GateAction.ROUTE
+            rationale = "bug_bounty_arbiter_conservative_merge_on_secondary_discrepancy"
+
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        return DecisionModelOutput(
+            action=action,
+            route_targets=[chosen],
+            confidence=confidence,
+            calibrated_probabilities=probs,
+            model_id=self._model_id,
+            model_version=self._model_version,
+            latency_ms=round(latency_ms, 4),
+            rationale=rationale,
+        )
+
     async def decide(self, request: DecisionModelRequest) -> DecisionModelOutput:
         t0 = time.perf_counter()
+        if request.feed_id == "bug_bounty_arbiter":
+            return self._decide_bug_bounty_arbiter(request, t0)
         payload = request.event_payload
         severity = float(payload.get("cwe_severity", payload.get("cvss_score", 5.0)) or 5.0)
         is_noise = bool(payload.get("noise_signal", False))

@@ -10,6 +10,7 @@ import pytest
 from wattle_ward_contracts import (
     AgentTaskQueueContractSuite,
     ArtifactStoreContractSuite,
+    BugBountyDigestContractSuite,
     CalibratedDecisionModelContractSuite,
     EdgeEnforcerContractSuite,
     EnrichmentProviderContractSuite,
@@ -31,6 +32,7 @@ from wattle_ward_contracts import (
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.auth import SystemTokenService
+from wattle_ward_core.ports.bug_bounty import BugBountyExtractor, BugBountySafetyClassifier
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import SandboxRunner, TrafficReplayEngine
@@ -42,6 +44,12 @@ from wattle_ward_core.ports.rules import RuleSetProvider
 from wattle_ward_core.ports.scheduler import SchedulerLeaseStore
 from wattle_ward_core.ports.security import AuthorizedKey, EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
+from wattle_ward_local.bug_bounty_adapters import (
+    DeterministicBugBountyClassifier,
+    DeterministicBugBountyExtractor,
+    LLMBugBountyClassifier,
+    LLMBugBountyExtractor,
+)
 from wattle_ward_local.code_reachability import (
     CodeReachabilityEnrichmentProvider,
     LocalFilesystemRepoInspector,
@@ -413,3 +421,77 @@ class TestLocalEd25519SystemTokenServiceContract(SystemTokenServiceContractSuite
         await svc.initialize()
         yield svc
         await svc.close()
+
+
+class TestLocalDeterministicBugBountyContract(BugBountyDigestContractSuite):
+    @pytest.fixture
+    def bounty_classifier(self) -> BugBountySafetyClassifier:
+        return DeterministicBugBountyClassifier()
+
+    @pytest.fixture
+    def bounty_extractor(self) -> BugBountyExtractor:
+        return DeterministicBugBountyExtractor()
+
+
+class TestLocalLLMBugBountyContract(BugBountyDigestContractSuite):
+    @pytest.fixture
+    def bounty_classifier(self) -> BugBountySafetyClassifier:
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"is_safe_for_ingestion": true, '
+                                    '"prompt_injection_detected": false, '
+                                    '"llm_safety_flags": [], '
+                                    '"report_category": "valid_vulnerability", '
+                                    '"confidence": 0.96, '
+                                    '"rationale": "Clean technical report"}'
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+        client = OpenAICompatibleLLMClient(
+            LLMAgentConfig(endpoint_url="https://llm.local/v1/chat/completions"),
+            transport=httpx.MockTransport(_handler),
+        )
+        return LLMBugBountyClassifier(client)
+
+    @pytest.fixture
+    def bounty_extractor(self) -> BugBountyExtractor:
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"affected_service": "svc-webhook-gateway", '
+                                    '"endpoint_path": "/api/v1/webhooks/preview", '
+                                    '"http_method": "POST", '
+                                    '"cwe_id": "CWE-918", '
+                                    '"cwe_severity": 8.5, '
+                                    '"trust_ring": "ring_1", '
+                                    '"exposure_tier": "internet_facing", '
+                                    '"data_sensitivity": [], '
+                                    '"repro_summary": "SSRF via preview URL", '
+                                    '"confidence": 0.91}'
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+        client = OpenAICompatibleLLMClient(
+            LLMAgentConfig(endpoint_url="https://llm.local/v1/chat/completions"),
+            transport=httpx.MockTransport(_handler),
+        )
+        return LLMBugBountyExtractor(client)

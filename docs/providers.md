@@ -1,6 +1,6 @@
 # Providers & Adapters Guide
 
-Wattle Ward isolates every infrastructure, execution, observability, model, scheduling, rules, and research dependency behind **21 focused Python `Protocol` interfaces** (`packages/wattle-ward-core/src/wattle_ward_core/ports/`).
+Wattle Ward isolates every infrastructure, execution, observability, model, scheduling, rules, auth, bug-bounty digestion, and research dependency behind **28 focused Python `Protocol` interfaces** (`packages/wattle-ward-core/src/wattle_ward_core/ports/`).
 
 ---
 
@@ -17,6 +17,9 @@ Wattle Ward isolates every infrastructure, execution, observability, model, sche
 | **Zero-Touch Watchers** | `PollingWatcher` | `KubernetesHTTPPollingWatcher`, `OutOfBandRepoWatcher` | Pluggable (`DistributedWorkerCoordinator`) | Pluggable (`DistributedWorkerCoordinator`) |
 | **Ingestion** | `GateStateStore` | `SQLiteGateStateStore` (debounce + TTL) | `DynamoDBGateStateStore` | `FirestoreGateStateStore` |
 | **Ingestion** | `CalibratedDecisionModel` | `DeterministicRuleDecisionModel` & `JevHTTPDecisionModel` | Pluggable (`local` \| `jev` \| custom) | Pluggable (`local` \| `jev` \| custom) |
+| **Bug Bounty** | `BugBountyPlatformParser` | `HackerOnePlatformParser`, `BugcrowdPlatformParser` (VRT→CWE & P1–P5), `IntigritiPlatformParser`, `YesWeHackPlatformParser`, `GenericBugBountyPlatformParser` | Built-in (`wattle-ward-core`) | Built-in (`wattle-ward-core`) |
+| **Bug Bounty** | `BugBountySafetyClassifier` | `DeterministicBugBountyClassifier` & `LLMBugBountyClassifier` (nonce-isolated, zero-tool, fail-closed) | Pluggable (`local` \| `llm` \| custom) | Pluggable (`local` \| `llm` \| custom) |
+| **Bug Bounty** | `BugBountyExtractor` | `DeterministicBugBountyExtractor` & `LLMBugBountyExtractor` (`pass_a` primary + `pass_b` skeptical verifier) | Pluggable (`local` \| `llm` \| custom) | Pluggable (`local` \| `llm` \| custom) |
 | **Enrichment** | `EnrichmentProvider` | `OSVLiveEnrichmentProvider` (live `api.osv.dev`), `CodeReachabilityEnrichmentProvider` (AST/manifest), `LLMCVEResearchProvider` (`llm_cve_research`), `DeterministicCVEResearchProvider`, `GraphContextEnrichmentProvider` | Pluggable (`wattle_ward.enrichment_providers`) | Pluggable (`wattle_ward.enrichment_providers`) |
 | **Enrichment** | `RepoInspector` | `LocalFilesystemRepoInspector` (Python AST + manifests) & `GitHubRepoInspector` (remote GitHub REST API) | Pluggable (GitHub / Sourcegraph / CodeCommit) | Pluggable (GitHub / Sourcegraph / Cloud Source) |
 | **Messaging** | `EventBus` | `InMemoryAsyncEventBus` (dedup + DLQ) | `EventBridgeMSKEventBus` | `PubSubEventBus` |
@@ -180,6 +183,7 @@ All core services, calibrated feed gates, workflows, governance engines, HTTP en
   - **AuthN-Gated Rollback (`<100ms` SLO) & Circuit Breaker**: `wattle_ward.rollback.executions_total`, `wattle_ward.rollback.duration_ms`, `wattle_ward.rollback.slo_breach_total`, `wattle_ward.rollback.anomaly_total`, `wattle_ward.circuit_breaker.samples_total`, `wattle_ward.circuit_breaker.trips_total`
   - **AuthN / AuthZ & OAuth Token Exchange**: `wattle_ward.auth.token_exchanges_total`, `wattle_ward.auth.refresh_total`, `wattle_ward.auth.revocations_total`, `wattle_ward.auth.requests_total`, `wattle_ward.auth.denials_total`
   - **Durable Agent Task Queue & Workflow Runs**: `wattle_ward.agent_tasks.enqueued_total`, `wattle_ward.agent_tasks.claimed_total`, `wattle_ward.agent_tasks.reported_total`, `wattle_ward.agent_tasks.reaped_total`, `wattle_ward.agent_tasks.duration_ms`, `wattle_ward.workflow_runs.total`
+  - **Bug Bounty Safety Gate & Jev Arbitration**: `wattle_ward.bounty.reports_total`, `wattle_ward.bounty.injections_blocked_total`, `wattle_ward.bounty.discrepancies_total`, `wattle_ward.bounty.jev_arbitrations_total`
   - **HTTP API & MCP**: `wattle_ward.http.requests_total`, `wattle_ward.http.request_duration_ms`, `wattle_ward.mcp.tool_calls_total`, `wattle_ward.mcp.tool_duration_ms`
 - **Secret Hygiene**: `StructuredTelemetryProvider` automatically redacts sensitive span attributes and JSON log fields (`secret`, `token`, `api_key`, `password`, `private_key`, `authorization`).
 
@@ -220,6 +224,26 @@ Wattle Ward supports external offensive and defensive agent sidecars (such as **
 
 ---
 
+## 5.7 Multi-Platform Bug Bounty Digestion Providers (`wattle_ward_core.ports.bug_bounty`, `wattle_ward_local.bug_bounty_adapters`)
+
+External bug bounty reports enter via `POST /webhooks/bug-bounty/{platform}` and traverse three pluggable ports:
+
+1. **`BugBountyPlatformParser`** (5 built-in parsers in `wattle_ward_core.watchers.bug_bounty`, extensible via `BugBountyWatcher.register_platform_parser(...)`):
+   - `hackerone` (`HackerOnePlatformParser`): Parses JSON:API `data.attributes`, `relationships.{weakness,severity,structured_scope,reporter}`, and `cve_ids` → `h1-<id>`.
+   - `bugcrowd` (`BugcrowdPlatformParser`): Maps Bugcrowd VRT IDs (`sql_injection`, `ssrf`, `idor`, `xss`, `rce`, etc.) to canonical CWEs and P1–P5 priorities to CVSS hints → `bc-<uuid>`.
+   - `intigriti` (`IntigritiPlatformParser`): Parses `submission` / `severity.vector_score`, `domain.endpoint`, `poc`, and `cwe` → `intigriti-<code>`.
+   - `yeswehack` (`YesWeHackPlatformParser`): Parses `report`, strips HTML from `description_html` when plaintext is absent, extracts `cvss.score` and `bug_type.cwe` → `ywh-<local_id>`.
+   - `generic` (`GenericBugBountyPlatformParser`): Fallback for `security@` email gateways and custom portals → `bounty-<id>`.
+2. **`BugBountySafetyClassifier` (Step 1 — Pre-Ingestion Prompt-Injection Firewall)**:
+   - `DeterministicBugBountyClassifier` (`WATTLE_BOUNTY_DIGEST_BACKEND=local`): Screens `static_signals` plus soft LLM-addressing, pipe-to-shell lures, spam, out-of-scope, and informational patterns offline.
+   - `LLMBugBountyClassifier` (`WATTLE_BOUNTY_DIGEST_BACKEND=llm`): Short-circuits before calling the LLM if deterministic scanning already found threats, wraps untrusted text in a randomized per-call nonce tag (`<untrusted_bounty_<nonce>>`), runs with zero tools/graph context, and fails closed (`is_safe_for_ingestion=False`) on transport or schema errors.
+3. **`BugBountyExtractor` (Step 2 — Dual-Pass Digestion) + Jev Arbiter**:
+   - `DeterministicBugBountyExtractor` (`local`) and `LLMBugBountyExtractor` (`llm`): Run Pass A (primary technical extractor) and Pass B (independent skeptical cross-verifier — optionally on a distinct model via `WATTLE_BOUNTY_PASS_B_MODEL`) concurrently over sanitized text.
+   - When `compute_dual_pass_intersection(...)` finds any discrepancy, `BugBountyWatcher` calls `CalibratedDecisionModel` (`feed_id="bug_bounty_arbiter"`) with candidate routes `["select_pass_a", "select_pass_b", "merge_conservative", "quarantine_for_review"]`. Both `DeterministicRuleDecisionModel` and `JevHTTPDecisionModel` implement this contract cleanly.
+   - **Mandatory Contract Suite**: Subclass `BugBountyDigestContractSuite` from `wattle-ward-contracts` when implementing custom Step 1 classifiers or Step 2 extractors.
+
+---
+
 ## 6. Live Readiness Matrix (17 of 17 Ports Implemented & Contract-Verified)
 
 All **17 of 17 `Protocol` ports** now have real, contract-verified implementations across `wattle-ward-local`, `wattle-ward-aws` (`boto3`), and `wattle-ward-gcp` (`google-cloud-*`):
@@ -250,6 +274,7 @@ All **17 of 17 `Protocol` ports** now have real, contract-verified implementatio
    import pytest
    from wattle_ward_contracts import (
        ArtifactStoreContractSuite,
+       BugBountyDigestContractSuite,
        CalibratedDecisionModelContractSuite,
        EnrichmentProviderContractSuite,
        GraphStoreContractSuite,

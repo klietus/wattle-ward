@@ -151,6 +151,9 @@ Every infrastructure port can be swapped independently via environment variables
 | `WATTLE_LLM_MODEL` | `gpt-4.1-mini` | Model identifier used by typed LLM agents. |
 | `WATTLE_LLM_API_KEY` | *(unset)* | Bearer API key for `WATTLE_LLM_ENDPOINT`. |
 | `WATTLE_LLM_TIMEOUT_S` | `30.0` | HTTP request timeout (seconds) for LLM agent proposals. |
+| `WATTLE_BOUNTY_DIGEST_BACKEND` | `local` | Bug bounty Step 1 safety classifier & Step 2 dual-pass extractor backend: `local` (deterministic offline) or `llm` (OpenAI-compatible nonce-isolated LLM pipeline). |
+| `WATTLE_BOUNTY_PASS_B_MODEL` | *(inherits `WATTLE_LLM_MODEL`)* | Optional distinct model identifier for Step 2 Pass B skeptical cross-verifier (enables cross-model dual-pass digestion). |
+| `WATTLE_BOUNTY_ARBITER_CONFIDENCE_FLOOR` | `0.75` | Minimum calibrated Jev confidence required to accept `select_pass_a`/`select_pass_b` discrepancy resolution before falling back to conservative intersection or fail-safe quarantine. |
 | `WATTLE_METRICS_BACKEND` | `local` | Pluggable `MetricsProvider` entry-point name (`local` \| `prometheus` \| `otlp` \| `statsd` \| `aws_cloudwatch` \| `gcp_monitoring` \| custom). |
 | `WATTLE_TELEMETRY_SERVICE_NAME` | `wattle-ward` | Logical service name stamped onto OTLP `resourceMetrics` (`service.name`) and structured JSON telemetry logs. |
 | `WATTLE_STRUCTURED_LOGS` | `false` | Emit structured JSON telemetry logs with `trace_id`/`span_id` correlation and automatic secret redaction. |
@@ -187,7 +190,7 @@ FeedGateCalibration(
 )
 ```
 
-> **Operational Asymmetry Rule**: Emergency rollback (`/emergency/rollback/{vuln_id}` and MCP `abort_mitigation_rollback`) **never** passes through `FeedDecisionGateEngine` or HMAC auth, ensuring `<100ms` reversal even during feed storms or Jev outages.
+> **Operational Asymmetry Rule**: Emergency rollback (`/emergency/rollback/{vuln_id}` and MCP `abort_mitigation_rollback`) requires **caller AuthN** (a valid, non-revoked OAuth-exchanged EdDSA System JWT — zero Ed25519 HITL approval) and **never** passes through `FeedDecisionGateEngine`, ensuring `<100ms` reversal even during feed storms or Jev outages.
 
 ---
 

@@ -123,6 +123,10 @@ All 13 node types live in `packages/wattle-ward-core/src/wattle_ward_core/domain
     3. **Event-Based Debouncing / Coalescing**: Per `(feed_id, entity_key)` quiet window (`leading` / `trailing` / `coalesce`) with `max_wait_ms`, backed by `GateStateStore`. Safety-critical signals (Ring-0 active exploitation, control rollbacks) declare `bypass_predicates` so they NEVER wait in a debounce buffer.
     4. **Calibrated Routing (`CalibratedDecisionModel` — e.g. Jev)**: Delegates fast classification/routing to the configured `CalibratedDecisionModel` adapter, then applies deterministic `FeedGateCalibration` thresholds (`confidence_floor`, `allow_drop_below`, `fallback_action`) so uncertain or timed-out model responses **fail safe** (never silently dropping high-consequence signals).
   - Every `GateDecision` MUST record `calibration_version`, `model_id`, `model_version`, `calibrated_probabilities`, and override/fallback reason in `LedgerStore` for auditability and calibration tuning.
+- **Multi-Platform Bug Bounty Firewall (`wattle_ward_core.watchers.bug_bounty`)**:
+  - Untrusted external bug bounty webhooks (`POST /webhooks/bug-bounty/{platform}` for `hackerone`, `bugcrowd`, `intigriti`, `yeswehack`, `generic`) MUST pass **Step 1** (`deterministic_safety_scan` + quarantined zero-tool `BugBountySafetyClassifier` with per-call nonce isolation and fail-closed error handling) before **Step 2** (`BugBountyExtractor` concurrent Pass A + Pass B over sanitized text → `compute_dual_pass_intersection` → `CalibratedDecisionModel` Jev discrepancy arbitration).
+  - Unsafe / prompt-injection reports MUST quarantine in CAS with **zero** Step 2 invocations and **zero** emitted facts; unresolved `affected_service` mismatches MUST fail safe to `quarantined_discrepancy`.
+  - Validated outcomes emit strictly typed `FactEnvelope(VULNERABILITY_OBSERVED, source_type=BOUNTY)` onto `FactQueue` (zero direct `GraphStore` imports).
 - **Enrichment Workflow Providers (`wattle_ward_core.workflows.enrichment`)**:
   - `EnrichmentProvider` implementations (agentic CVE researchers, NVD/OSV/GHSA lookups, repo topology analyzers, SAST/bounty parsers) NEVER mutate the graph directly.
   - `EnrichmentWorkflow` persists raw evidence to `ArtifactStore` (CAS), deterministically cross-checks applicability against live graph topology, commits ONLY enrichment fields under `MutatorPrincipal.ENRICHMENT_PIPELINE` (strictly barred from mutating `repro_status`), emits a persisted `ReasoningTrace`, and routes `validated` findings into Stage 1 `TwoStageVerificationWorkflow` with structured `repro_hypotheses`.
@@ -154,6 +158,7 @@ Infrastructure and model dependencies are isolated behind focused `Protocol` int
 - **Storage**: `GraphStore`, `LedgerStore`, `ArtifactStore`, `GateStateStore`, `RuleSetProvider`.
 - **Messaging & Fact Queues**: `EventBus`, `FactQueue` (causal per-`ordering_key` FIFO: SQLite FIFO, AWS SQS FIFO, GCP Pub/Sub Ordered).
 - **Ingestion & Decision**: `CalibratedDecisionModel` (supports local rules, **Jev** HTTP/SDK calibrated decision model, or custom classifiers).
+- **Bug Bounty Digestion**: `BugBountyPlatformParser` (HackerOne, Bugcrowd, Intigriti, YesWeHack, Generic), `BugBountySafetyClassifier` (Step 1 quarantined safety/injection firewall), `BugBountyExtractor` (Step 2 dual-pass extraction).
 - **Enrichment**: `EnrichmentProvider` (supports deterministic CVE/graph providers, agentic LLM CVE researchers, NVD/OSV/GHSA plugins).
 - **Execution**: `SandboxRunner`, `SynthesisAgent`, `DefenseAgent`, `RemediationAgent`, `TrafficReplayEngine`.
 - **Security**: `KeyVerifier`, `EdgeEnforcer`.

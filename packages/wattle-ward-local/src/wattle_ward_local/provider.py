@@ -9,6 +9,7 @@ from typing import Any
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.auth import OAuthTokenVerifier, SystemTokenService
+from wattle_ward_core.ports.bug_bounty import BugBountyExtractor, BugBountySafetyClassifier
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import (
@@ -28,6 +29,12 @@ from wattle_ward_core.ports.security import EdgeEnforcer, KeyVerifier
 from wattle_ward_core.ports.telemetry import MetricsProvider, TelemetryProvider
 from wattle_ward_core.watchers.repo_poller import OutOfBandRepoWatcher
 
+from wattle_ward_local.bug_bounty_adapters import (
+    DeterministicBugBountyClassifier,
+    DeterministicBugBountyExtractor,
+    LLMBugBountyClassifier,
+    LLMBugBountyExtractor,
+)
 from wattle_ward_local.cartography_adapter import (
     CartographyConfig,
     CartographyEnrichmentProvider,
@@ -383,6 +390,35 @@ class LocalAdapterProvider:
         if backend == "llm":
             return LLMRemediationAgent(self._build_llm_client(config))
         return DeterministicRemediationAgent()
+
+    def build_bug_bounty_pipeline(
+        self, config: dict[str, Any]
+    ) -> tuple[BugBountySafetyClassifier, BugBountyExtractor, BugBountyExtractor]:
+        """Build Step 1 safety classifier + Step 2 dual-pass extractors (local or LLM)."""
+        backend = str(config.get("bounty_digest_backend", "local")).lower()
+        if backend == "llm":
+            client_a = self._build_llm_client(config)
+            pass_b_model = config.get("bounty_pass_b_model")
+            if pass_b_model:
+                cfg_b = dict(config)
+                cfg_b["llm_model"] = str(pass_b_model)
+                client_b = self._build_llm_client(cfg_b)
+            else:
+                client_b = client_a
+            return (
+                LLMBugBountyClassifier(client_a),
+                LLMBugBountyExtractor(
+                    client_a, extractor_id=f"llm-bounty-pass-a:{client_a.config.model}"
+                ),
+                LLMBugBountyExtractor(
+                    client_b, extractor_id=f"llm-bounty-pass-b:{client_b.config.model}"
+                ),
+            )
+        return (
+            DeterministicBugBountyClassifier(),
+            DeterministicBugBountyExtractor(extractor_id="local-bounty-extractor-a"),
+            DeterministicBugBountyExtractor(extractor_id="local-bounty-extractor-b"),
+        )
 
     def build_replay_engine(self, config: dict[str, Any]) -> TrafficReplayEngine:
         if str(config.get("replay_backend", "local")).lower() == "http":

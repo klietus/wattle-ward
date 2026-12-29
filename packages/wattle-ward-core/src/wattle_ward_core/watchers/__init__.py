@@ -1,6 +1,17 @@
 """Deterministic ingestion watchers."""
 
 from wattle_ward_core.watchers.base import BaseWatcher
+from wattle_ward_core.watchers.bug_bounty import (
+    DEFAULT_PLATFORM_PARSERS,
+    BugBountyWatcher,
+    BugcrowdPlatformParser,
+    GenericBugBountyPlatformParser,
+    HackerOnePlatformParser,
+    IntigritiPlatformParser,
+    YesWeHackPlatformParser,
+    compute_dual_pass_intersection,
+    normalize_bug_bounty_payload,
+)
 from wattle_ward_core.watchers.cartography import (
     CARTOGRAPHY_CYPHER_QUERIES,
     CartographySnapshotWatcher,
@@ -36,19 +47,28 @@ from wattle_ward_core.watchers.repo_poller import OutOfBandRepoWatcher
 
 __all__ = [
     "CARTOGRAPHY_CYPHER_QUERIES",
+    "DEFAULT_PLATFORM_PARSERS",
     "BaseWatcher",
+    "BugBountyWatcher",
+    "BugcrowdPlatformParser",
     "CartographySnapshotWatcher",
     "DeploymentInfraWatcher",
     "DocsAsCodeWatcher",
     "EdgeTelemetryAlertWatcher",
     "EdgeTelemetryIngestOutcome",
+    "GenericBugBountyPlatformParser",
     "GitHubOrgWebhookWatcher",
     "GitHubPRWatcher",
+    "HackerOnePlatformParser",
+    "IntigritiPlatformParser",
     "JiraProjectWatcher",
     "OutOfBandRepoWatcher",
     "PolicyControlWatcher",
     "VulnerabilityFindingWatcher",
+    "YesWeHackPlatformParser",
+    "compute_dual_pass_intersection",
     "normalize_alertmanager_payload",
+    "normalize_bug_bounty_payload",
     "normalize_cartography_deployment",
     "normalize_cartography_endpoint",
     "normalize_cartography_environment",

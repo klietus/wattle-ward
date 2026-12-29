@@ -25,9 +25,9 @@ flowchart TD
     LOCAL["wattle-ward-local\n(SQLite Graph/Ledger/Gate/FIFO Queue,\nFlat Rules, Local CAS, Ed25519, Jev, OSV,\nAST/GitHub Reachability, SaaS Sandbox, LLM, Telemetry)"]
     AWS["wattle-ward-aws\n(AWS Option A boto3 Implementations:\nNeptune, DynamoDB, SQS FIFO, S3 Rules/CAS,\nEventBridge, Firecracker, KMS, WAFv2, CloudWatch)"]
     GCP["wattle-ward-gcp\n(GCP Option B google-cloud-* Implementations:\nSpanner, Firestore, Pub/Sub Ordered, GCS Rules/CAS,\ngVisor GCE, Cloud KMS, Cloud Armor, Monitoring)"]
-    CONTRACTS["wattle-ward-contracts\n(18 Reusable Port Contract Suites)"]
+    CONTRACTS["wattle-ward-contracts\n(20 Reusable Port Contract Suites)"]
     RUNTIME["wattle-ward-runtime\n(Settings, Entry-Point Registry, OAuth/JWT AuthN+RBAC,\nDI Container, FastAPI, MCP 17/32 Tools, CLI)"]
-    CORE["wattle-ward-core\n(PURE PYTHON: pydantic + uuid6 ONLY;\n13 Node Types, 22 Ports, Symbolic Rules Engine)"]
+    CORE["wattle-ward-core\n(PURE PYTHON: pydantic + uuid6 ONLY;\n13 Node Types, 28 Ports, Symbolic Rules Engine)"]
 
     LOCAL --> CORE
     AWS --> CORE
@@ -140,3 +140,41 @@ Wattle Ward separates external enterprise identity (IdP) from internal control-p
 - **External OAuth2/OIDC Verification (`OAuthTokenVerifier`)**: Validates IdP credentials via OIDC JWKS (`RS256/384/512`, `ES256/384/512`, `EdDSA` — strictly rejecting `alg: "none"` and symmetric key-confusion), OAuth2 UserInfo, RFC 7662 Token Introspection, or Authorization Code + PKCE (`POST /auth/token/exchange`).
 - **Short-Lived EdDSA System JWTs (`SystemTokenService`)**: Maps verified IdP groups/scopes to RBAC roles (`viewer`, `responder`, `operator`, `appsec`, `agent_worker`, `admin`) and mints asymmetric **Ed25519 (`EdDSA`)** access tokens (default 15m TTL) paired with single-use rotatable refresh tokens (replay revokes the entire token family), SQLite-persisted JTI revocation (`POST /auth/token/revoke`), and zero-downtime key rotation exposed at `GET /.well-known/jwks.json`.
 - **Fail-Closed Control-Plane Policy (`api/auth.py`)**: Automatically enforced outside `WATTLE_ENV=dev` (or with `WATTLE_AUTH_ENABLED=true`). Emergency rollback routes (`/emergency/rollback/{vuln_id}`, `/emergency/rules/rollback/{pack_id}`) enforce **AuthN** (`401` if anonymous, allowed for any authenticated human/operator role without HITL), webhooks enforce HMAC-SHA256, and every remaining control-plane endpoint enforces fine-grained RBAC `Permission` checks (`403` on missing permission).
+
+---
+
+## 8. Untrusted External Text Ingestion: Dual-Step Bug Bounty Firewall (`domain/bug_bounty.py`, `watchers/bug_bounty.py`)
+
+External bug bounty submissions (HackerOne, Bugcrowd, Intigriti, YesWeHack, and Generic portals) are untrusted attacker-controlled prose that could carry indirect prompt injections targeting downstream triage LLMs. `BugBountyWatcher` isolates untrusted text behind a strict **two-step neuro-symbolic boundary**:
+
+```mermaid
+flowchart LR
+    WH["POST /webhooks/bug-bounty/{platform}\n(HMAC-SHA256 Verified)"]
+    PARSE["Platform Parser\n(H1 / Bugcrowd VRT / Intigriti / YWH / Generic)"]
+    S1A["Step 1A: Deterministic Scanner\n(Override, Delimiter, Tool Hijack, Exfil, Bidi)"]
+    S1B["Step 1B: Quarantined Safety Classifier\n(Zero Tools, Per-Call Nonce Tag, Fail-Closed)"]
+    Q1["WORM CAS Quarantine\n(status=quarantined_unsafe)\nStep 2 NEVER Called"]
+    FILT["Filtered Non-Actionable\n(informational / spam / out_of_scope)"]
+    PA["Step 2 Pass A\n(Primary Technical Extractor)"]
+    PB["Step 2 Pass B\n(Skeptical Cross-Verifier)"]
+    INTER["Deterministic Field Intersection\n(compute_dual_pass_intersection)"]
+    JEV["Jev Calibrated Arbiter\n(feed_id=bug_bounty_arbiter)"]
+    Q2["WORM CAS Quarantine\n(status=quarantined_discrepancy)"]
+    FQ["FIFO FactQueue\n(VULNERABILITY_OBSERVED, source_type=bounty)"]
+
+    WH --> PARSE --> S1A
+    S1A -- "High/Critical Signal" --> Q1
+    S1A -- "Clean" --> S1B
+    S1B -- "Unsafe / Injection / Error" --> Q1
+    S1B -- "Non-Actionable" --> FILT
+    S1B -- "Valid & Safe" --> PA & PB
+    PA & PB --> INTER
+    INTER -- "Unanimous" --> FQ
+    INTER -- "Discrepancies" --> JEV
+    JEV -- "Resolved (>= Floor or Conservative Merge)" --> FQ
+    JEV -- "Drop / Low-Conf Service Mismatch" --> Q2
+```
+
+- **Strict Context Isolation**: Step 1 runs with zero tools and zero graph context; unsafe reports are persisted to WORM CAS and exit before Step 2 extractors are ever called.
+- **Anti-Hallucination & Cross-Model Consensus**: Step 2 runs Pass A and Pass B concurrently (optionally across two distinct models via `WATTLE_BOUNTY_PASS_B_MODEL`). Unanimous fields pass straight through; disagreements route to **Jev (`CalibratedDecisionModel`)**. If Jev confidence falls below `WATTLE_BOUNTY_ARBITER_CONFIDENCE_FLOOR`, secondary fields fall back to conservative intersection while `affected_service` disagreements fail safe to `quarantined_discrepancy`.
+- **Single-Write-Gate Compliance**: `BugBountyWatcher` never imports `GraphStore`, `SymbolicGraphService`, or `domain.nodes`—it emits strictly typed `FactEnvelope` payloads onto `FactQueue` for `FactReconciler`.

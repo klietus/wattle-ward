@@ -122,6 +122,11 @@ class WattleWardSettings(BaseSettings):
     autobot_timeout_s: float = Field(default=60.0, ge=1.0, le=1800.0)
     purple_team_max_bypass_rounds: int = Field(default=0, ge=0, le=5)
 
+    # Multi-platform Bug Bounty Watcher (Step 1 safety/injection gate + Step 2 dual-pass + Jev)
+    bounty_digest_backend: Literal["local", "llm"] = "local"
+    bounty_pass_b_model: str | None = None
+    bounty_arbiter_confidence_floor: float = Field(default=0.75, ge=0.0, le=1.0)
+
     # Telemetry & pluggable MetricsProvider (local | prometheus | otlp | statsd | aws_cloudwatch | gcp_monitoring)
     metrics_backend: str = "local"
     telemetry_service_name: str = "wattle-ward"
@@ -223,6 +228,9 @@ class WattleWardSettings(BaseSettings):
             "autobot_api_key": self.autobot_api_key,
             "autobot_timeout_s": self.autobot_timeout_s,
             "purple_team_max_bypass_rounds": self.purple_team_max_bypass_rounds,
+            "bounty_digest_backend": self.bounty_digest_backend,
+            "bounty_pass_b_model": self.bounty_pass_b_model,
+            "bounty_arbiter_confidence_floor": self.bounty_arbiter_confidence_floor,
             "metrics_backend": self.metrics_backend,
             "telemetry_service_name": self.telemetry_service_name,
             "structured_logs": self.structured_logs,

@@ -21,6 +21,7 @@ from wattle_ward_core.domain.auth import (
     RefreshTokenRequest,
     RevokeTokenRequest,
 )
+from wattle_ward_core.domain.bug_bounty import BugBountyPlatform
 from wattle_ward_core.domain.enums import (
     AgentTaskKind,
     AgentTaskStatus,
@@ -417,6 +418,61 @@ def create_app(
     @app.post("/webhooks/controls")
     async def webhook_controls(request: Request) -> dict[str, Any]:
         return await _ingest_webhook(request, feed_id="policy_controls", default_entity_key="ctrl")
+
+    @app.post("/webhooks/bug-bounty/{platform}")
+    async def webhook_bug_bounty(platform: str, request: Request) -> dict[str, Any]:
+        """Multi-platform Bug Bounty webhook: Step 1 Safety/Injection -> Step 2 Dual-Pass + Jev -> FactQueue."""
+        raw_body = await request.body()
+        sig = (
+            request.headers.get("X-Wattle-Signature-256")
+            or request.headers.get("X-H1-Signature")
+            or request.headers.get("X-Bugcrowd-Signature")
+            or request.headers.get("X-Intigriti-Signature")
+            or request.headers.get("X-YesWeHack-Signature")
+            or request.headers.get("X-Hub-Signature-256")
+        )
+        try:
+            verify_webhook_signature(
+                env=active_container.settings.env,
+                secret=active_container.settings.webhook_secret,
+                raw_body=raw_body,
+                signature_header=sig,
+            )
+        except WebhookSignatureError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+        try:
+            resolved_platform = BugBountyPlatform(platform.strip().lower())
+        except ValueError as exc:
+            supported = ", ".join(p.value for p in BugBountyPlatform)
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unsupported bug bounty platform '{platform}'. Supported: {supported}",
+            ) from exc
+
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=400, detail="Bug bounty webhook body must be a JSON object"
+            )
+
+        delivery_id = (
+            request.headers.get("X-Wattle-Delivery-Id")
+            or request.headers.get("X-H1-Delivery")
+            or request.headers.get("X-Bugcrowd-Delivery")
+            or request.headers.get("X-Intigriti-Delivery")
+            or request.headers.get("X-YesWeHack-Delivery")
+            or str(uuid6.uuid7())
+        )
+        try:
+            outcome = await active_container.bug_bounty_watcher.process_platform_webhook(
+                platform=resolved_platform,
+                payload=payload,
+                external_delivery_id=delivery_id,
+            )
+        except WattleWardError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return outcome.model_dump(mode="json")
 
     @app.get("/gates/metrics")
     async def gate_metrics() -> list[dict[str, Any]]:

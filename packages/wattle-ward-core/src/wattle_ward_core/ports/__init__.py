@@ -3,6 +3,11 @@
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.auth import OAuthTokenVerifier, SystemTokenService
+from wattle_ward_core.ports.bug_bounty import (
+    BugBountyExtractor,
+    BugBountyPlatformParser,
+    BugBountySafetyClassifier,
+)
 from wattle_ward_core.ports.bus import DeadLetterRecord, EventBus, WorkflowSubscription
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import (
@@ -38,6 +43,9 @@ __all__ = [
     "AgentTaskQueue",
     "ArtifactStore",
     "AuthorizedKey",
+    "BugBountyExtractor",
+    "BugBountyPlatformParser",
+    "BugBountySafetyClassifier",
     "CalibratedDecisionModel",
     "DeadLetterRecord",
     "DefenseAgent",

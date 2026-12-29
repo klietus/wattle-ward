@@ -32,6 +32,7 @@ from wattle_ward_core.ingestion.gate import FeedDecisionGateEngine
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.auth import OAuthTokenVerifier, SystemTokenService
+from wattle_ward_core.ports.bug_bounty import BugBountyExtractor, BugBountySafetyClassifier
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import RepoInspector
 from wattle_ward_core.ports.execution import (
@@ -65,6 +66,7 @@ from wattle_ward_core.services.inheritance import PRContextInheritanceService
 from wattle_ward_core.services.intake import VulnerabilityIntakeService
 from wattle_ward_core.services.lineage import LineageService
 from wattle_ward_core.services.scoring import BlastRadiusScorer
+from wattle_ward_core.watchers.bug_bounty import BugBountyWatcher
 from wattle_ward_core.watchers.cartography import CartographySnapshotWatcher
 from wattle_ward_core.watchers.deployment_infra import DeploymentInfraWatcher
 from wattle_ward_core.watchers.docs_as_code import DocsAsCodeWatcher
@@ -150,6 +152,9 @@ class WattleWardContainer:
         metrics_provider_override: MetricsProvider | None = None,
         telemetry_override: TelemetryProvider | None = None,
         oauth_verifier_override: OAuthTokenVerifier | None = None,
+        bounty_classifier_override: BugBountySafetyClassifier | None = None,
+        bounty_extractor_a_override: BugBountyExtractor | None = None,
+        bounty_extractor_b_override: BugBountyExtractor | None = None,
         calibrations: dict[str, FeedGateCalibration] | None = None,
     ) -> None:
         self.settings = settings or WattleWardSettings()
@@ -444,6 +449,29 @@ class WattleWardContainer:
         )
         self.cartography_watcher = CartographySnapshotWatcher(
             fact_queue=self.fact_queue,
+            telemetry=self.telemetry,
+        )
+        default_bounty_cls, default_bounty_ext_a, default_bounty_ext_b = (
+            self.registry.build_bug_bounty_pipeline(self.settings.sandbox_backend, cfg)
+        )
+        self.bounty_classifier: BugBountySafetyClassifier = (
+            bounty_classifier_override or default_bounty_cls
+        )
+        self.bounty_extractor_a: BugBountyExtractor = (
+            bounty_extractor_a_override or default_bounty_ext_a
+        )
+        self.bounty_extractor_b: BugBountyExtractor = (
+            bounty_extractor_b_override or default_bounty_ext_b
+        )
+        self.bug_bounty_watcher = BugBountyWatcher(
+            fact_queue=self.fact_queue,
+            classifier=self.bounty_classifier,
+            extractor_a=self.bounty_extractor_a,
+            extractor_b=self.bounty_extractor_b,
+            decision_model=self.decision_model,
+            artifacts=self.artifact_store,
+            reconciler=watcher_reconciler,
+            arbiter_confidence_floor=self.settings.bounty_arbiter_confidence_floor,
             telemetry=self.telemetry,
         )
         self.polling_watchers: list[PollingWatcher] = self.registry.build_polling_watchers(

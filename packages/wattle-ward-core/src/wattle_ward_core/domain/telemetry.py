@@ -92,6 +92,12 @@ class MetricNames:
     AUTH_REQUESTS_TOTAL = "wattle_ward.auth.requests_total"
     AUTH_DENIALS_TOTAL = "wattle_ward.auth.denials_total"
 
+    # Bug Bounty Multi-Platform Watcher, Prompt-Injection Gate & Dual-Pass Jev Arbiter
+    BOUNTY_REPORTS_TOTAL = "wattle_ward.bounty.reports_total"
+    BOUNTY_INJECTIONS_BLOCKED_TOTAL = "wattle_ward.bounty.injections_blocked_total"
+    BOUNTY_DISCREPANCIES_TOTAL = "wattle_ward.bounty.discrepancies_total"
+    BOUNTY_JEV_ARBITRATIONS_TOTAL = "wattle_ward.bounty.jev_arbitrations_total"
+
 
 class MetricSample(BaseModel):
     """Single counter or gauge series value."""

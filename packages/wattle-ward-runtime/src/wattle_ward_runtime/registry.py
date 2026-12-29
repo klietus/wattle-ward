@@ -8,6 +8,7 @@ from typing import Any, Protocol, runtime_checkable
 from wattle_ward_core.ports.agent_tasks import AgentTaskQueue
 from wattle_ward_core.ports.artifacts import ArtifactStore
 from wattle_ward_core.ports.auth import OAuthTokenVerifier, SystemTokenService
+from wattle_ward_core.ports.bug_bounty import BugBountyExtractor, BugBountySafetyClassifier
 from wattle_ward_core.ports.bus import EventBus
 from wattle_ward_core.ports.enrichment import EnrichmentProvider, RepoInspector
 from wattle_ward_core.ports.execution import (
@@ -210,6 +211,19 @@ class ProviderRegistry:
             provider.build_remediation_agent(config),
             provider.build_replay_engine(config),
         )
+
+    def build_bug_bounty_pipeline(
+        self, provider_name: str, config: dict[str, Any]
+    ) -> tuple[BugBountySafetyClassifier, BugBountyExtractor, BugBountyExtractor]:
+        provider = self.get_adapter_provider(provider_name)
+        builder = getattr(provider, "build_bug_bounty_pipeline", None)
+        if not callable(builder):
+            provider = self.get_adapter_provider("local")
+            builder = provider.build_bug_bounty_pipeline
+        pipeline: tuple[BugBountySafetyClassifier, BugBountyExtractor, BugBountyExtractor] = (
+            builder(config)
+        )
+        return pipeline
 
     def build_fact_queue(self, provider_name: str, config: dict[str, Any]) -> FactQueue:
         provider = self.get_adapter_provider(provider_name)
